@@ -1,0 +1,38 @@
+# Claude Assist: Claude Code (headless) + ha-mcp hinter einer kleinen HTTP-Schnittstelle.
+# Eigenes Debian-Image statt HA-Base-Image: ha-mcp braucht Python 3.14,
+# Claude Code wird als offizielles glibc-Binary aus der npm-Registry geladen.
+FROM python:3.14-slim-trixie
+
+ARG CLAUDE_CODE_VERSION=2.1.337
+ARG HA_MCP_VERSION=9.4.0
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl ripgrep \
+    && rm -rf /var/lib/apt/lists/*
+
+# Claude Code: festes Binary (Updates kommen über eine neue Add-on-Version).
+RUN case "$(dpkg --print-architecture)" in \
+        amd64) pkg="linux-x64" ;; \
+        arm64) pkg="linux-arm64" ;; \
+        *) echo "Nicht unterstützte Architektur: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://registry.npmjs.org/@anthropic-ai/claude-code-${pkg}/-/claude-code-${pkg}-${CLAUDE_CODE_VERSION}.tgz" \
+        | tar -xz -C /tmp package/claude \
+    && install -m 0755 /tmp/package/claude /usr/local/bin/claude \
+    && rm -rf /tmp/package \
+    && claude --version
+
+RUN pip install --no-cache-dir "ha-mcp==${HA_MCP_VERSION}" "aiohttp>=3.11,<4" \
+    && command -v ha-mcp
+
+ENV PYTHONUNBUFFERED=1 \
+    DISABLE_AUTOUPDATER=1 \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+    HA_MCP_DISABLE_UPDATE_CHECK=1 \
+    IS_SANDBOX=1
+
+COPY server.py /app/server.py
+
+CMD ["python", "/app/server.py"]

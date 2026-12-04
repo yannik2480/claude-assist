@@ -1,0 +1,13 @@
+configuration:
+  claude_code_oauth_token:
+    name: Claude Code token
+    description: Long-lived token for your Claude subscription, from 'claude setup-token'.
+  model:
+    name: Model
+    description: sonnet (default), opus (more thorough, slower) or haiku (faster).
+  timeout:
+    name: Timeout (seconds)
+    description: How long Claude may take for one answer.
+  extra_instructions:
+    name: Extra instructions
+    description: Optional extra instructions for Claude.

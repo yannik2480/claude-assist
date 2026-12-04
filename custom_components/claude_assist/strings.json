@@ -1,0 +1,28 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "hassio_confirm": {
+        "title": "Set up Claude Assist",
+        "description": "The {addon} add-on was found. Set up Claude Assist as a conversation agent for Assist?"
+      },
+      "user": {
+        "title": "Set up Claude Assist",
+        "description": "The values are printed in the log of the Claude Assist add-on when it starts (line 'Manuelle Einrichtung der Integration').",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "api_key": "Key"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "The Claude Assist add-on cannot be reached. Is it running?",
+      "invalid_auth": "The key is wrong."
+    },
+    "abort": {
+      "already_configured": "Claude Assist is already set up.",
+      "single_instance_allowed": "Claude Assist is already set up."
+    }
+  }
+}

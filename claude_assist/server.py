@@ -1,0 +1,492 @@
+#!/usr/bin/env python3
+"""Claude Assist bridge.
+
+Runs Claude Code headless (``claude -p``) with the Home Assistant MCP server
+and exposes it over a small authenticated HTTP API that the Claude Assist
+integration in Home Assistant calls for every Assist message.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import secrets
+import shlex
+import signal
+import socket
+import time
+from pathlib import Path
+from typing import Any
+
+from aiohttp import ClientSession, ClientTimeout, web
+
+VERSION = "0.1.0"
+PORT = 8099
+SERVICE = "claude_assist"
+
+DATA = Path(os.environ.get("CLAUDE_ASSIST_DATA", "/data"))
+OPTIONS_FILE = DATA / "options.json"
+KEY_FILE = DATA / "api_key"
+SESSIONS_FILE = DATA / "sessions.json"
+MCP_FILE = DATA / "mcp.json"
+WORKSPACE = DATA / "workspace"
+HOME = DATA / "home"
+
+CLAUDE_CMD = shlex.split(os.environ.get("CLAUDE_BIN", "claude"))
+HA_MCP_BIN = os.environ.get("HA_MCP_BIN", "ha-mcp")
+SUPERVISOR_URL = "http://supervisor"
+
+SESSION_MAX_AGE = 7 * 24 * 3600
+MAX_TEXT_LEN = 8000
+MAX_PARALLEL_RUNS = 2
+
+# Built-in Claude Code tools Claude Assist never needs: no shell, no files,
+# no web. Only the Home Assistant MCP tools remain.
+DISALLOWED_TOOLS = [
+    "Bash",
+    "BashOutput",
+    "KillShell",
+    "Read",
+    "Write",
+    "Edit",
+    "MultiEdit",
+    "NotebookEdit",
+    "Glob",
+    "Grep",
+    "LS",
+    "WebFetch",
+    "WebSearch",
+    "Task",
+    "Agent",
+]
+ALLOWED_TOOLS = ["mcp__home-assistant"]
+
+_LOGGER = logging.getLogger("claude_assist")
+
+
+class ClaudeError(Exception):
+    """A user-facing error from running Claude Code."""
+
+
+# --------------------------------------------------------------------------
+# State
+# --------------------------------------------------------------------------
+
+
+def load_options() -> dict[str, Any]:
+    try:
+        return json.loads(OPTIONS_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+
+
+def load_or_create_key() -> str:
+    if KEY_FILE.exists():
+        key = KEY_FILE.read_text(encoding="utf-8").strip()
+        if key:
+            return key
+    key = secrets.token_urlsafe(32)
+    KEY_FILE.write_text(key, encoding="utf-8")
+    KEY_FILE.chmod(0o600)
+    return key
+
+
+def write_mcp_config() -> None:
+    # The token stays a literal ${SUPERVISOR_TOKEN}: Claude Code expands it
+    # from its own environment when it starts the MCP server.
+    config = {
+        "mcpServers": {
+            "home-assistant": {
+                "command": HA_MCP_BIN,
+                "args": [],
+                "env": {
+                    "HOMEASSISTANT_URL": "http://supervisor/core",
+                    "HOMEASSISTANT_TOKEN": "${SUPERVISOR_TOKEN}",
+                    "HA_MCP_DISABLE_UPDATE_CHECK": "1",
+                },
+            }
+        }
+    }
+    MCP_FILE.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    MCP_FILE.chmod(0o600)
+
+
+class SessionStore:
+    """Maps Home Assistant conversation ids to Claude Code session ids."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._data: dict[str, dict[str, Any]] = {}
+        try:
+            self._data = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            self._data = {}
+        self._prune()
+
+    def _prune(self) -> None:
+        cutoff = time.time() - SESSION_MAX_AGE
+        self._data = {
+            k: v for k, v in self._data.items() if v.get("updated", 0) >= cutoff
+        }
+
+    def get(self, conversation_id: str) -> str | None:
+        entry = self._data.get(conversation_id)
+        return entry["session_id"] if entry else None
+
+    def set(self, conversation_id: str, session_id: str) -> None:
+        self._data[conversation_id] = {"session_id": session_id, "updated": time.time()}
+        self._prune()
+        tmp = self._path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self._data), encoding="utf-8")
+        tmp.replace(self._path)
+
+    def drop(self, conversation_id: str) -> None:
+        if self._data.pop(conversation_id, None) is not None:
+            self._path.write_text(json.dumps(self._data), encoding="utf-8")
+
+
+# --------------------------------------------------------------------------
+# Claude Code
+# --------------------------------------------------------------------------
+
+
+def build_system_prompt(language: str, user_name: str | None, extra: str) -> str:
+    lines = [
+        "Du bist Claude Assist, der Assistent dieses Home-Assistant-Systems.",
+        "Der Nutzer schreibt oder spricht mit dir über das Assist-Fenster von Home Assistant.",
+        "Für alles rund um Home Assistant nutzt du die Werkzeuge des MCP-Servers "
+        "'home-assistant' (Zustände lesen, Geräte steuern, Automationen, Skripte, "
+        "Szenen, Helfer und Dashboards lesen und bearbeiten, Logs prüfen).",
+        "",
+        "Regeln:",
+        f"- Antworte in der Sprache des Nutzers (Sprache der Anfrage: {language}). "
+        "Antworte kurz und klar, wie in einem Chat.",
+        "- Das Assist-Fenster zeigt einfachen Text. Verwende keine Tabellen, keine "
+        "Überschriften und keine Codeblöcke. Kurze Listen mit '-' sind in Ordnung.",
+        "- Geräte schalten oder einstellen (Licht, Schalter, Heizung, Medien usw.) "
+        "darfst du direkt, wenn der Nutzer darum bittet.",
+        "- Bevor du Konfiguration änderst, anlegst oder löschst (Automationen, Skripte, "
+        "Szenen, Helfer, Dashboards, Entitäten, Geräte, Bereiche, Integrationen, "
+        "Add-ons, Backups) oder Home Assistant neu startest: beschreibe kurz und "
+        "verständlich, was du tun willst, und frage mit einer Frage am Ende um "
+        "Bestätigung. Führe die Änderung erst aus, wenn der Nutzer in seiner nächsten "
+        "Nachricht zustimmt.",
+        "- Bevor du Automationen, Skripte, Szenen, Helfer oder Dashboards erstellst "
+        "oder änderst, lies die Best Practices mit ha_get_skill_guide.",
+        "- Sage nach einer Änderung in einem Satz, was du gemacht hast.",
+        "- Wenn etwas fehlschlägt, erkläre es in einfachen Worten.",
+    ]
+    if user_name:
+        lines.append(f"- Der Nutzer heißt {user_name}.")
+    if extra.strip():
+        lines += ["", "Zusätzliche Anweisungen des Besitzers:", extra.strip()]
+    return "\n".join(lines)
+
+
+def _parse_result(stdout: str) -> dict[str, Any] | None:
+    """Return the JSON result object printed by ``claude -p --output-format json``."""
+    text = stdout.strip()
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+        for line in reversed(text.splitlines()):
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    data = json.loads(line)
+                    break
+                except ValueError:
+                    continue
+    if isinstance(data, list):  # stream of messages: take the result one
+        data = next((m for m in reversed(data) if m.get("type") == "result"), None)
+    return data if isinstance(data, dict) else None
+
+
+_AUTH_PATTERN = re.compile(
+    r"invalid api key|oauth|not logged in|/login|authenticat|401|unauthorized",
+    re.IGNORECASE,
+)
+_NO_SESSION_PATTERN = re.compile(r"no conversation found|session.*not found", re.IGNORECASE)
+
+
+class ClaudeRunner:
+    def __init__(self, options: dict[str, Any]) -> None:
+        self._options = options
+        self._semaphore = asyncio.Semaphore(MAX_PARALLEL_RUNS)
+
+    @property
+    def timeout(self) -> int:
+        return int(self._options.get("timeout") or 240)
+
+    def _env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        env["HOME"] = str(HOME)
+        token = (self._options.get("claude_code_oauth_token") or "").strip()
+        if token:
+            env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+        # Never let a stray API key switch billing away from the subscription.
+        env.pop("ANTHROPIC_API_KEY", None)
+        return env
+
+    def _args(self, system_prompt: str, session_id: str | None) -> list[str]:
+        args = [
+            *CLAUDE_CMD,
+            "-p",
+            "--output-format",
+            "json",
+            "--mcp-config",
+            str(MCP_FILE),
+            "--strict-mcp-config",
+            "--allowedTools",
+            ",".join(ALLOWED_TOOLS),
+            "--disallowedTools",
+            ",".join(DISALLOWED_TOOLS),
+            "--append-system-prompt",
+            system_prompt,
+        ]
+        model = (self._options.get("model") or "").strip()
+        if model:
+            args += ["--model", model]
+        if session_id:
+            args += ["--resume", session_id]
+        return args
+
+    async def _exec(self, args: list[str], text: str) -> tuple[int, str, str]:
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=str(WORKSPACE),
+            env=self._env(),
+            start_new_session=True,
+        )
+        try:
+            out, err = await asyncio.wait_for(
+                proc.communicate(text.encode("utf-8")), timeout=self.timeout
+            )
+        except asyncio.TimeoutError:
+            try:
+                if hasattr(os, "killpg"):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    proc.kill()
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+            raise ClaudeError(
+                f"Claude hat nicht innerhalb von {self.timeout} Sekunden geantwortet. "
+                "Versuche es noch einmal oder erhöhe das Zeitlimit in der Add-on-Konfiguration."
+            ) from None
+        return proc.returncode or 0, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+    async def run(
+        self, text: str, session_id: str | None, system_prompt: str
+    ) -> tuple[str, str | None]:
+        """Run one turn. Returns (answer, new_session_id)."""
+        async with self._semaphore:
+            started = time.monotonic()
+            code, out, err = await self._exec(self._args(system_prompt, session_id), text)
+            result = _parse_result(out)
+
+            if session_id and (result is None or result.get("is_error")) and _NO_SESSION_PATTERN.search(
+                out + err
+            ):
+                _LOGGER.info("Claude-Sitzung %s nicht mehr vorhanden, starte neu", session_id)
+                code, out, err = await self._exec(self._args(system_prompt, None), text)
+                result = _parse_result(out)
+
+            _LOGGER.info(
+                "Claude-Lauf beendet in %.1f s (exit %s)", time.monotonic() - started, code
+            )
+
+        if result is None:
+            combined = (out + "\n" + err).strip()
+            _LOGGER.error("Unerwartete Ausgabe von Claude Code (exit %s): %s", code, combined[-2000:])
+            if _AUTH_PATTERN.search(combined):
+                raise ClaudeError(
+                    "Claude Code ist nicht angemeldet. Trage in der Konfiguration des "
+                    "Add-ons 'Claude Assist' einen gültigen Token aus 'claude setup-token' ein."
+                )
+            raise ClaudeError("Claude Code ist mit einem Fehler beendet worden. Details stehen im Log des Add-ons.")
+
+        answer = str(result.get("result") or "").strip()
+        new_session = result.get("session_id")
+        if result.get("is_error"):
+            _LOGGER.error("Claude meldet einen Fehler: %s", json.dumps(result)[-2000:])
+            if _AUTH_PATTERN.search(answer):
+                raise ClaudeError(
+                    "Claude Code ist nicht angemeldet. Trage in der Konfiguration des "
+                    "Add-ons 'Claude Assist' einen gültigen Token aus 'claude setup-token' ein."
+                )
+            if result.get("subtype") == "error_max_turns":
+                answer = answer or "Die Aufgabe war zu umfangreich und wurde abgebrochen. Teile sie bitte in kleinere Schritte."
+            elif not answer:
+                raise ClaudeError("Claude konnte die Anfrage nicht abschließen. Details stehen im Log des Add-ons.")
+        if not answer:
+            answer = "Erledigt."
+        return answer, new_session
+
+
+# --------------------------------------------------------------------------
+# HTTP API
+# --------------------------------------------------------------------------
+
+
+@web.middleware
+async def auth_middleware(request: web.Request, handler):
+    expected = request.app["api_key"]
+    header = request.headers.get("Authorization", "")
+    supplied = header[7:] if header.startswith("Bearer ") else ""
+    if not secrets.compare_digest(supplied, expected):
+        return web.json_response({"error": "unauthorized"}, status=401)
+    return await handler(request)
+
+
+async def handle_health(request: web.Request) -> web.Response:
+    return web.json_response(
+        {
+            "status": "ok",
+            "version": VERSION,
+            "claude_version": request.app["claude_version"],
+            "token_configured": bool(
+                (request.app["options"].get("claude_code_oauth_token") or "").strip()
+            ),
+        }
+    )
+
+
+async def handle_conversation(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"error": "invalid json"}, status=400)
+
+    text = str(body.get("text") or "").strip()
+    conversation_id = str(body.get("conversation_id") or "").strip()
+    if not text or not conversation_id:
+        return web.json_response({"error": "text and conversation_id required"}, status=400)
+    if len(text) > MAX_TEXT_LEN:
+        return web.json_response({"error": "text too long"}, status=413)
+
+    language = str(body.get("language") or "de")
+    user_name = body.get("user_name") or None
+    extra = "\n".join(
+        part
+        for part in (
+            request.app["options"].get("extra_instructions") or "",
+            body.get("extra_system_prompt") or "",
+        )
+        if part
+    )
+
+    sessions: SessionStore = request.app["sessions"]
+    locks: dict[str, asyncio.Lock] = request.app["locks"]
+    lock = locks.setdefault(conversation_id, asyncio.Lock())
+
+    async with lock:
+        runner: ClaudeRunner = request.app["runner"]
+        try:
+            answer, new_session = await runner.run(
+                text,
+                sessions.get(conversation_id),
+                build_system_prompt(language, user_name, extra),
+            )
+        except ClaudeError as err:
+            return web.json_response({"error": str(err)}, status=502)
+        if new_session:
+            sessions.set(conversation_id, new_session)
+
+    return web.json_response({"response": answer, "conversation_id": conversation_id})
+
+
+async def announce_discovery(app: web.Application) -> None:
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    if not token:
+        _LOGGER.info("Kein SUPERVISOR_TOKEN: automatische Erkennung übersprungen")
+        return
+    payload = {
+        "service": SERVICE,
+        "config": {"host": socket.gethostname(), "port": PORT, "api_key": app["api_key"]},
+    }
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=15)) as session:
+            async with session.post(
+                f"{SUPERVISOR_URL}/discovery",
+                json=payload,
+                headers={"Authorization": f"Bearer {token}"},
+            ) as resp:
+                if resp.status == 200:
+                    _LOGGER.info("Bei Home Assistant zur automatischen Erkennung angemeldet")
+                else:
+                    _LOGGER.warning(
+                        "Automatische Erkennung fehlgeschlagen (%s): %s",
+                        resp.status,
+                        (await resp.text())[:300],
+                    )
+    except Exception as err:  # noqa: BLE001 - discovery is best effort
+        _LOGGER.warning("Automatische Erkennung fehlgeschlagen: %s", err)
+
+
+async def claude_version() -> str:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *CLAUDE_CMD, "--version", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), 30)
+        return out.decode().strip()
+    except Exception:  # noqa: BLE001
+        return "unbekannt"
+
+
+async def on_startup(app: web.Application) -> None:
+    app["claude_version"] = await claude_version()
+    _LOGGER.info("Claude Assist %s gestartet, Claude Code %s", VERSION, app["claude_version"])
+    if not (app["options"].get("claude_code_oauth_token") or "").strip():
+        _LOGGER.warning(
+            "Kein Claude-Code-Token eingetragen. Führe 'claude setup-token' aus und trage "
+            "den Token in der Konfiguration dieses Add-ons ein."
+        )
+    _LOGGER.info(
+        "Manuelle Einrichtung der Integration: Host %s, Port %s, Schlüssel %s",
+        socket.gethostname(),
+        PORT,
+        app["api_key"],
+    )
+    asyncio.get_running_loop().create_task(announce_discovery(app))
+
+
+def create_app() -> web.Application:
+    for path in (WORKSPACE, HOME):
+        path.mkdir(parents=True, exist_ok=True)
+    options = load_options()
+    write_mcp_config()
+
+    app = web.Application(middlewares=[auth_middleware], client_max_size=64 * 1024)
+    app["options"] = options
+    app["api_key"] = load_or_create_key()
+    app["sessions"] = SessionStore(SESSIONS_FILE)
+    app["locks"] = {}
+    app["runner"] = ClaudeRunner(options)
+    app["claude_version"] = "unbekannt"
+    app.router.add_get("/health", handle_health)
+    app.router.add_post("/conversation", handle_conversation)
+    app.on_startup.append(on_startup)
+    return app
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S"
+    )
+    web.run_app(create_app(), host="0.0.0.0", port=PORT, print=None)
+
+
+if __name__ == "__main__":
+    main()

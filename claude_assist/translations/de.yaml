@@ -1,0 +1,15 @@
+configuration:
+  claude_code_oauth_token:
+    name: Claude-Code-Token
+    description: >-
+      Langlebiger Anmeldeschlüssel für dein Claude-Abo. Erzeugen mit
+      'claude setup-token' (zum Beispiel im Claude Terminal) und hier einfügen.
+  model:
+    name: Modell
+    description: sonnet (Standard), opus (gründlicher, langsamer) oder haiku (schneller).
+  timeout:
+    name: Zeitlimit (Sekunden)
+    description: So lange darf Claude für eine Antwort brauchen.
+  extra_instructions:
+    name: Zusätzliche Anweisungen
+    description: Optional, zum Beispiel "Antworte immer per Du".

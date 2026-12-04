@@ -1,0 +1,26 @@
+name: Claude Assist
+version: "0.1.0"
+slug: claude_assist
+description: Claude Code als Assistent im Assist-Fenster von Home Assistant
+url: https://github.com/yannik2480/claude-assist
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: application
+boot: auto
+# Zugriff auf die Home-Assistant-API (für die Home-Assistant-Werkzeuge von Claude)
+homeassistant_api: true
+# Meldet sich bei Home Assistant, damit die Integration automatisch gefunden wird
+discovery:
+  - claude_assist
+options:
+  claude_code_oauth_token: ""
+  model: sonnet
+  timeout: 240
+  extra_instructions: ""
+schema:
+  claude_code_oauth_token: password
+  model: list(sonnet|opus|haiku)
+  timeout: int(30,600)
+  extra_instructions: str?

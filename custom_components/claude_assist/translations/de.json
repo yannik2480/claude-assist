@@ -1,0 +1,28 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "hassio_confirm": {
+        "title": "Claude Assist einrichten",
+        "description": "Das Add-on {addon} wurde gefunden. Soll Claude Assist als Konversationsagent für Assist eingerichtet werden?"
+      },
+      "user": {
+        "title": "Claude Assist einrichten",
+        "description": "Die Werte stehen beim Start im Log des Add-ons 'Claude Assist' (Zeile 'Manuelle Einrichtung der Integration').",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "api_key": "Schlüssel"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Das Add-on 'Claude Assist' ist nicht erreichbar. Läuft es?",
+      "invalid_auth": "Der Schlüssel ist falsch."
+    },
+    "abort": {
+      "already_configured": "Claude Assist ist bereits eingerichtet.",
+      "single_instance_allowed": "Claude Assist ist bereits eingerichtet."
+    }
+  }
+}
