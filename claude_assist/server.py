@@ -23,7 +23,7 @@ from typing import Any
 
 from aiohttp import ClientSession, ClientTimeout, web
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 PORT = 8099
 SERVICE = "claude_assist"
 
@@ -36,7 +36,9 @@ WORKSPACE = DATA / "workspace"
 HOME = DATA / "home"
 
 CLAUDE_CMD = shlex.split(os.environ.get("CLAUDE_BIN", "claude"))
-HA_MCP_BIN = os.environ.get("HA_MCP_BIN", "ha-mcp")
+HA_MCP_CMD = shlex.split(os.environ.get("HA_MCP_BIN", "ha-mcp-web"))
+HA_MCP_PORT = int(os.environ.get("HA_MCP_PORT", "8086"))
+HA_MCP_READY_TIMEOUT = 120
 SUPERVISOR_URL = "http://supervisor"
 
 SESSION_MAX_AGE = 7 * 24 * 3600
@@ -67,6 +69,13 @@ ALLOWED_TOOLS = ["mcp__home-assistant"]
 _LOGGER = logging.getLogger("claude_assist")
 
 
+AUTH_MESSAGE = (
+    "Claude Code ist nicht angemeldet. Erzeuge mit 'claude setup-token' einen neuen "
+    "Token und trage ihn in der Konfiguration des Add-ons 'Claude Assist' ein. "
+    "Achte darauf, den ganzen Token zu kopieren."
+)
+
+
 class ClaudeError(Exception):
     """A user-facing error from running Claude Code."""
 
@@ -94,24 +103,81 @@ def load_or_create_key() -> str:
     return key
 
 
-def write_mcp_config() -> None:
-    # The token stays a literal ${SUPERVISOR_TOKEN}: Claude Code expands it
-    # from its own environment when it starts the MCP server.
-    config = {
-        "mcpServers": {
-            "home-assistant": {
-                "command": HA_MCP_BIN,
-                "args": [],
-                "env": {
-                    "HOMEASSISTANT_URL": "http://supervisor/core",
-                    "HOMEASSISTANT_TOKEN": "${SUPERVISOR_TOKEN}",
-                    "HA_MCP_DISABLE_UPDATE_CHECK": "1",
-                },
-            }
-        }
-    }
+def write_mcp_config(url: str) -> None:
+    config = {"mcpServers": {"home-assistant": {"type": "http", "url": url}}}
     MCP_FILE.write_text(json.dumps(config, indent=2), encoding="utf-8")
     MCP_FILE.chmod(0o600)
+
+
+def normalize_token(raw: str | None) -> str:
+    """Remove every space and line break: a token copied from a terminal is
+    often wrapped across several lines."""
+    return "".join((raw or "").split())
+
+
+class HaMcpServer:
+    """Keeps one ha-mcp server running over HTTP on localhost.
+
+    Starting ha-mcp takes about half a minute on small machines; running it
+    once instead of per message keeps answers fast.
+    """
+
+    def __init__(self) -> None:
+        self.path = "/" + secrets.token_urlsafe(18)
+        self.url = f"http://127.0.0.1:{HA_MCP_PORT}{self.path}"
+        self._proc: asyncio.subprocess.Process | None = None
+        self._task: asyncio.Task | None = None
+        self._stopping = False
+
+    def start(self) -> None:
+        self._task = asyncio.get_running_loop().create_task(self._supervise())
+
+    async def _supervise(self) -> None:
+        while not self._stopping:
+            env = os.environ.copy()
+            env.update(
+                HOMEASSISTANT_URL="http://supervisor/core",
+                HOMEASSISTANT_TOKEN=os.environ.get("SUPERVISOR_TOKEN", ""),
+                MCP_HOST="127.0.0.1",
+                MCP_PORT=str(HA_MCP_PORT),
+                MCP_SECRET_PATH=self.path,
+                HA_MCP_DISABLE_SETTINGS_UI="1",
+                HA_MCP_DISABLE_UPDATE_CHECK="1",
+                LOG_LEVEL="WARNING",
+            )
+            try:
+                self._proc = await asyncio.create_subprocess_exec(*HA_MCP_CMD, env=env)
+            except OSError as err:
+                _LOGGER.error("ha-mcp konnte nicht gestartet werden: %s", err)
+                await asyncio.sleep(30)
+                continue
+            _LOGGER.info("ha-mcp gestartet (Port %s)", HA_MCP_PORT)
+            code = await self._proc.wait()
+            if self._stopping:
+                return
+            _LOGGER.warning("ha-mcp wurde beendet (exit %s), starte in 5 s neu", code)
+            await asyncio.sleep(5)
+
+    async def wait_ready(self, timeout: float = HA_MCP_READY_TIMEOUT) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                _, writer = await asyncio.open_connection("127.0.0.1", HA_MCP_PORT)
+            except OSError:
+                await asyncio.sleep(1)
+                continue
+            writer.close()
+            return True
+        return False
+
+    async def stop(self) -> None:
+        self._stopping = True
+        if self._proc and self._proc.returncode is None:
+            self._proc.terminate()
+            try:
+                await asyncio.wait_for(self._proc.wait(), 10)
+            except asyncio.TimeoutError:
+                self._proc.kill()
 
 
 class SessionStore:
@@ -216,8 +282,9 @@ _NO_SESSION_PATTERN = re.compile(r"no conversation found|session.*not found", re
 
 
 class ClaudeRunner:
-    def __init__(self, options: dict[str, Any]) -> None:
+    def __init__(self, options: dict[str, Any], ha_mcp: "HaMcpServer | None" = None) -> None:
         self._options = options
+        self._ha_mcp = ha_mcp
         self._semaphore = asyncio.Semaphore(MAX_PARALLEL_RUNS)
 
     @property
@@ -227,7 +294,7 @@ class ClaudeRunner:
     def _env(self) -> dict[str, str]:
         env = os.environ.copy()
         env["HOME"] = str(HOME)
-        token = (self._options.get("claude_code_oauth_token") or "").strip()
+        token = normalize_token(self._options.get("claude_code_oauth_token"))
         if token:
             env["CLAUDE_CODE_OAUTH_TOKEN"] = token
         # Never let a stray API key switch billing away from the subscription.
@@ -291,6 +358,10 @@ class ClaudeRunner:
     ) -> tuple[str, str | None]:
         """Run one turn. Returns (answer, new_session_id)."""
         async with self._semaphore:
+            if self._ha_mcp is not None and not await self._ha_mcp.wait_ready():
+                raise ClaudeError(
+                    "Die Home-Assistant-Werkzeuge von Claude starten nicht. Details stehen im Log des Add-ons."
+                )
             started = time.monotonic()
             code, out, err = await self._exec(self._args(system_prompt, session_id), text)
             result = _parse_result(out)
@@ -311,8 +382,7 @@ class ClaudeRunner:
             _LOGGER.error("Unerwartete Ausgabe von Claude Code (exit %s): %s", code, combined[-2000:])
             if _AUTH_PATTERN.search(combined):
                 raise ClaudeError(
-                    "Claude Code ist nicht angemeldet. Trage in der Konfiguration des "
-                    "Add-ons 'Claude Assist' einen gültigen Token aus 'claude setup-token' ein."
+                    AUTH_MESSAGE
                 )
             raise ClaudeError("Claude Code ist mit einem Fehler beendet worden. Details stehen im Log des Add-ons.")
 
@@ -322,8 +392,7 @@ class ClaudeRunner:
             _LOGGER.error("Claude meldet einen Fehler: %s", json.dumps(result)[-2000:])
             if _AUTH_PATTERN.search(answer):
                 raise ClaudeError(
-                    "Claude Code ist nicht angemeldet. Trage in der Konfiguration des "
-                    "Add-ons 'Claude Assist' einen gültigen Token aus 'claude setup-token' ein."
+                    AUTH_MESSAGE
                 )
             if result.get("subtype") == "error_max_turns":
                 answer = answer or "Die Aufgabe war zu umfangreich und wurde abgebrochen. Teile sie bitte in kleinere Schritte."
@@ -356,7 +425,7 @@ async def handle_health(request: web.Request) -> web.Response:
             "version": VERSION,
             "claude_version": request.app["claude_version"],
             "token_configured": bool(
-                (request.app["options"].get("claude_code_oauth_token") or "").strip()
+                normalize_token(request.app["options"].get("claude_code_oauth_token"))
             ),
         }
     )
@@ -448,36 +517,52 @@ async def claude_version() -> str:
 async def on_startup(app: web.Application) -> None:
     app["claude_version"] = await claude_version()
     _LOGGER.info("Claude Assist %s gestartet, Claude Code %s", VERSION, app["claude_version"])
-    if not (app["options"].get("claude_code_oauth_token") or "").strip():
+    token = normalize_token(app["options"].get("claude_code_oauth_token"))
+    if not token:
         _LOGGER.warning(
             "Kein Claude-Code-Token eingetragen. Führe 'claude setup-token' aus und trage "
             "den Token in der Konfiguration dieses Add-ons ein."
         )
+    elif not token.startswith("sk-ant-"):
+        _LOGGER.warning(
+            "Der eingetragene Token sieht nicht wie ein Token aus 'claude setup-token' aus "
+            "(er sollte mit 'sk-ant-' beginnen)."
+        )
+    else:
+        _LOGGER.info("Claude-Code-Token eingetragen (%s Zeichen)", len(token))
     _LOGGER.info(
         "Manuelle Einrichtung der Integration: Host %s, Port %s, Schlüssel %s",
         socket.gethostname(),
         PORT,
         app["api_key"],
     )
+    app["ha_mcp"].start()
     asyncio.get_running_loop().create_task(announce_discovery(app))
+
+
+async def on_cleanup(app: web.Application) -> None:
+    await app["ha_mcp"].stop()
 
 
 def create_app() -> web.Application:
     for path in (WORKSPACE, HOME):
         path.mkdir(parents=True, exist_ok=True)
     options = load_options()
-    write_mcp_config()
+    ha_mcp = HaMcpServer()
+    write_mcp_config(ha_mcp.url)
 
     app = web.Application(middlewares=[auth_middleware], client_max_size=64 * 1024)
     app["options"] = options
     app["api_key"] = load_or_create_key()
     app["sessions"] = SessionStore(SESSIONS_FILE)
     app["locks"] = {}
-    app["runner"] = ClaudeRunner(options)
+    app["ha_mcp"] = ha_mcp
+    app["runner"] = ClaudeRunner(options, ha_mcp)
     app["claude_version"] = "unbekannt"
     app.router.add_get("/health", handle_health)
     app.router.add_post("/conversation", handle_conversation)
     app.on_startup.append(on_startup)
+    app.on_cleanup.append(on_cleanup)
     return app
 
 
