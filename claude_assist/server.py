@@ -32,7 +32,7 @@ from policy import (
     normalize_level,
 )
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 PORT = 8099
 SERVICE = "claude_assist"
 

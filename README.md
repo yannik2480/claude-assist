@@ -1,3 +1,5 @@
+<p align="center"><img src="images/icon.png" width="128" alt="Claude Assist icon"></p>
+
 # Claude Assist
 
 **Claude Code as a conversation agent for Home Assistant Assist, running on your Claude subscription. No API key needed.**
