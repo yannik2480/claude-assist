@@ -24,5 +24,28 @@
       "already_configured": "Claude Assist is already set up.",
       "single_instance_allowed": "Claude Assist is already set up."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Who may use Claude Assist",
+        "description": "Choose a level for each user. **No access**: refused. **Ask only**: can ask questions, changes nothing. **Control devices**: can switch and adjust devices (lights, covers, climate, media, scenes, scripts …), no configuration changes. **Edit configuration**: can also create and change automations, scripts, scenes, dashboards and helpers; no restarts, add-ons, backups, updates or integrations. **Full access**: everything Claude Assist can do.\n\nThe last two settings apply to requests without a signed-in user (voice satellites, automations) and to the 'Control devices' level.",
+        "data": {
+          "no_user_level": "Requests without a user (voice satellites, automations)",
+          "exposed_only": "'Control devices': only entities exposed to Assist"
+        }
+      }
+    }
+  },
+  "selector": {
+    "level": {
+      "options": {
+        "none": "No access",
+        "read": "Ask only",
+        "control": "Control devices",
+        "edit": "Edit configuration",
+        "admin": "Full access"
+      }
+    }
   }
 }

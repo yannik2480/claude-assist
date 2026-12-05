@@ -13,7 +13,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import ClaudeAssistConfigEntry
 from .api import ClaudeAssistError
-from .const import DOMAIN
+from .const import DOMAIN, LEVEL_NONE
+from .permissions import level_for, permission_payload
 
 
 async def async_setup_entry(
@@ -55,25 +56,28 @@ class ClaudeAssistEntity(conversation.ConversationEntity):
         chat_log: conversation.ChatLog,
     ) -> conversation.ConversationResult:
         """Send the message to the add-on and return Claude's answer."""
-        # Claude can change the whole configuration, so only administrators
-        # who are signed in may use it (not voice satellites or other users).
+        # Who may use Claude, and how much, is set per user in the options
+        # (Settings → Devices & services → Claude Assist → Configure).
         user = None
         if user_input.context.user_id:
             user = await self.hass.auth.async_get_user(user_input.context.user_id)
-        if user is None or not user.is_admin:
+        options = dict(self._entry.options)
+        level = level_for(options, user)
+        if level == LEVEL_NONE:
             return self._error(
                 user_input,
                 chat_log,
-                "Claude Assist kann nur von Administratoren im Assist-Fenster "
-                "benutzt werden.",
+                "Du hast keinen Zugriff auf Claude Assist. Ein Administrator kann ihn "
+                "in der Integration Claude Assist unter Konfigurieren freigeben.",
             )
 
         payload = {
             "text": user_input.text,
             "conversation_id": chat_log.conversation_id,
             "language": user_input.language,
-            "user_name": user.name,
+            "user_name": user.name if user else None,
             "extra_system_prompt": user_input.extra_system_prompt,
+            "permission": permission_payload(self.hass, options, level),
         }
 
         try:

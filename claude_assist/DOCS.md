@@ -18,7 +18,10 @@ offer it as a conversation agent in the Assist dialog.
 - Claude only gets the Home Assistant tools (ha-mcp). Shell, file access and
   web are disabled.
 - Claude asks in the chat before it changes configuration.
-- The integration only answers signed-in administrators.
+- Per-user permission levels (No access, Ask only, Control devices, Edit
+  configuration, Full access) under *Settings → Devices & services → Claude
+  Assist → Configure*. Each tool call is checked by a hook. Default: only
+  administrators.
 - The API (port 8099) is only reachable on the internal Supervisor network and
   requires a key. ha-mcp listens on localhost only.
 

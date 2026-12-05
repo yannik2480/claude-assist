@@ -1,5 +1,5 @@
 name: Claude Assist
-version: "0.1.1"
+version: "0.2.0"
 slug: claude_assist
 description: Claude Code als Assistent im Assist-Fenster von Home Assistant
 url: https://github.com/yannik2480/claude-assist

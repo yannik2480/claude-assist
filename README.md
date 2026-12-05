@@ -84,13 +84,38 @@ Open Assist (the chat bubble at the top right, or press `a`) and start talking.
 | Timeout | `240` | Seconds Claude may take for one answer (30–600). |
 | Extra instructions | – | Added to Claude's system prompt, e.g. house rules or naming conventions. |
 
+## Who may use it: permission levels
+
+Open **Settings → Devices & services → Claude Assist → Configure** and pick a
+level for each user:
+
+| Level | What Claude may do for this user |
+|---|---|
+| **No access** | Nothing. Assist answers with a refusal. |
+| **Ask only** | Read states, history, areas, calendars. Switch nothing, change nothing. |
+| **Control devices** | Switch and adjust devices: lights, switches, covers, climate, fans, media players, locks, vacuums, scenes, scripts, numbers/selects, timers, to-do lists. Only by exact entity ID, no area-wide commands. No configuration changes. |
+| **Edit configuration** | Everything above, plus create and change automations, scripts, scenes, helpers, dashboards, areas, labels and entity settings. Not allowed: restart, add-ons, backups, updates, adding/removing integrations, deleting devices or entities, files. |
+| **Full access** | Everything Claude Assist can do. |
+
+Defaults: administrators get **Full access**, everyone else **No access**.
+Two more settings on the same page:
+
+- **Requests without a user** (voice satellites, automations): default **No access**.
+- **"Control devices": only entities exposed to Assist** (default on). Then
+  these users can only control entities you exposed under *Settings → Voice
+  assistants → Expose*.
+
+The levels are **enforced technically**, not only by telling Claude: Claude
+Code only gets the tools of the level, and a `PreToolUse` hook checks every
+single tool call (service, target entities, domain, exposure) before it runs.
+
 ## Safety model
 
 Claude can change your whole configuration, so Claude Assist is deliberately
 conservative:
 
-- **Admins only.** The agent answers only signed-in Home Assistant
-  administrators. Other users, voice satellites and automations get a refusal.
+- **Per-user levels.** Only the users you allow can use it, and only with
+  the level you chose (see above). By default only administrators can use it.
 - **Asks before changing things.** Before it creates, edits or deletes
   configuration, or restarts Home Assistant, Claude describes the change and
   waits for your "yes" in the next message. Controlling devices happens
@@ -119,7 +144,7 @@ Keep backups, as you would with any tool that can edit your configuration.
 |---|---|
 | "Claude Code ist nicht angemeldet …" (not logged in) | Create a new token with `claude setup-token`, paste it into the add-on configuration, restart the add-on. |
 | "… nicht erreichbar" (not reachable) | Start the add-on and check its log. |
-| "… nur von Administratoren …" (admins only) | Use Assist while signed in as an administrator. |
+| "Du hast keinen Zugriff auf Claude Assist …" (no access) | An administrator can give this user a level under *Claude Assist → Configure*. |
 | Timeout | Raise the timeout in the add-on configuration or split the request. |
 
 The add-on log shows every run with its duration and any error from Claude Code.

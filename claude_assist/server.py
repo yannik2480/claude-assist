@@ -17,13 +17,22 @@ import secrets
 import shlex
 import signal
 import socket
+import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
 from aiohttp import ClientSession, ClientTimeout, web
 
-VERSION = "0.1.1"
+from policy import (
+    allowed_tools,
+    describe_level,
+    hidden_tools,
+    normalize_level,
+)
+
+VERSION = "0.2.0"
 PORT = 8099
 SERVICE = "claude_assist"
 
@@ -34,6 +43,9 @@ SESSIONS_FILE = DATA / "sessions.json"
 MCP_FILE = DATA / "mcp.json"
 WORKSPACE = DATA / "workspace"
 HOME = DATA / "home"
+POLICY_DIR = DATA / "policies"
+HOOK_SETTINGS_FILE = DATA / "hook_settings.json"
+HOOK_SCRIPT = Path(__file__).with_name("policy_hook.py")
 
 CLAUDE_CMD = shlex.split(os.environ.get("CLAUDE_BIN", "claude"))
 HA_MCP_CMD = shlex.split(os.environ.get("HA_MCP_BIN", "ha-mcp-web"))
@@ -64,7 +76,6 @@ DISALLOWED_TOOLS = [
     "Task",
     "Agent",
 ]
-ALLOWED_TOOLS = ["mcp__home-assistant"]
 
 _LOGGER = logging.getLogger("claude_assist")
 
@@ -107,6 +118,22 @@ def write_mcp_config(url: str) -> None:
     config = {"mcpServers": {"home-assistant": {"type": "http", "url": url}}}
     MCP_FILE.write_text(json.dumps(config, indent=2), encoding="utf-8")
     MCP_FILE.chmod(0o600)
+
+
+def write_hook_settings() -> None:
+    """Claude Code settings with the PreToolUse hook that enforces permissions."""
+    command = shlex.join([sys.executable, str(HOOK_SCRIPT)])
+    settings = {
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "mcp__.*",
+                    "hooks": [{"type": "command", "command": command, "timeout": 15}],
+                }
+            ]
+        }
+    }
+    HOOK_SETTINGS_FILE.write_text(json.dumps(settings, indent=2), encoding="utf-8")
 
 
 def normalize_token(raw: str | None) -> str:
@@ -219,7 +246,9 @@ class SessionStore:
 # --------------------------------------------------------------------------
 
 
-def build_system_prompt(language: str, user_name: str | None, extra: str) -> str:
+def build_system_prompt(
+    language: str, user_name: str | None, extra: str, level: str = "admin", exposed_only: bool = False
+) -> str:
     lines = [
         "Du bist Claude Assist, der Assistent dieses Home-Assistant-Systems.",
         "Der Nutzer schreibt oder spricht mit dir über das Assist-Fenster von Home Assistant.",
@@ -232,8 +261,12 @@ def build_system_prompt(language: str, user_name: str | None, extra: str) -> str
         "Antworte kurz und klar, wie in einem Chat.",
         "- Das Assist-Fenster zeigt einfachen Text. Verwende keine Tabellen, keine "
         "Überschriften und keine Codeblöcke. Kurze Listen mit '-' sind in Ordnung.",
-        "- Geräte schalten oder einstellen (Licht, Schalter, Heizung, Medien usw.) "
-        "darfst du direkt, wenn der Nutzer darum bittet.",
+        "- " + describe_level(level, exposed_only),
+        "- Bittet der Nutzer um etwas, das seine Berechtigung nicht erlaubt, sag ihm "
+        "freundlich, dass er das nicht darf und dass ein Administrator die Berechtigung "
+        "in der Integration Claude Assist ändern kann. Versuche nicht, die Grenze zu umgehen.",
+        "- Geräte schalten oder einstellen darfst du, soweit erlaubt, direkt, wenn der "
+        "Nutzer darum bittet.",
         "- Bevor du Konfiguration änderst, anlegst oder löschst (Automationen, Skripte, "
         "Szenen, Helfer, Dashboards, Entitäten, Geräte, Bereiche, Integrationen, "
         "Add-ons, Backups) oder Home Assistant neu startest: beschreibe kurz und "
@@ -301,7 +334,7 @@ class ClaudeRunner:
         env.pop("ANTHROPIC_API_KEY", None)
         return env
 
-    def _args(self, system_prompt: str, session_id: str | None) -> list[str]:
+    def _args(self, system_prompt: str, session_id: str | None, level: str) -> list[str]:
         args = [
             *CLAUDE_CMD,
             "-p",
@@ -310,10 +343,12 @@ class ClaudeRunner:
             "--mcp-config",
             str(MCP_FILE),
             "--strict-mcp-config",
+            "--settings",
+            str(HOOK_SETTINGS_FILE),
             "--allowedTools",
-            ",".join(ALLOWED_TOOLS),
+            ",".join(allowed_tools(level) or ["mcp__home-assistant__ha_get_skill_guide"]),
             "--disallowedTools",
-            ",".join(DISALLOWED_TOOLS),
+            ",".join(DISALLOWED_TOOLS + hidden_tools(level)),
             "--append-system-prompt",
             system_prompt,
         ]
@@ -324,14 +359,16 @@ class ClaudeRunner:
             args += ["--resume", session_id]
         return args
 
-    async def _exec(self, args: list[str], text: str) -> tuple[int, str, str]:
+    async def _exec(self, args: list[str], text: str, policy_file: Path) -> tuple[int, str, str]:
+        env = self._env()
+        env["CLAUDE_ASSIST_POLICY"] = str(policy_file)
         proc = await asyncio.create_subprocess_exec(
             *args,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=str(WORKSPACE),
-            env=self._env(),
+            env=env,
             start_new_session=True,
         )
         try:
@@ -354,27 +391,52 @@ class ClaudeRunner:
         return proc.returncode or 0, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
     async def run(
-        self, text: str, session_id: str | None, system_prompt: str
+        self,
+        text: str,
+        session_id: str | None,
+        system_prompt: str,
+        level: str = "admin",
+        exposed: list[str] | None = None,
     ) -> tuple[str, str | None]:
         """Run one turn. Returns (answer, new_session_id)."""
+        POLICY_DIR.mkdir(parents=True, exist_ok=True)
+        policy_file = POLICY_DIR / f"{uuid.uuid4().hex}.json"
+        policy_file.write_text(
+            json.dumps({"level": level, "exposed_entities": exposed}), encoding="utf-8"
+        )
+        try:
+            return await self._run(text, session_id, system_prompt, level, policy_file)
+        finally:
+            policy_file.unlink(missing_ok=True)
+
+    async def _run(
+        self, text: str, session_id: str | None, system_prompt: str, level: str, policy_file: Path
+    ) -> tuple[str, str | None]:
         async with self._semaphore:
             if self._ha_mcp is not None and not await self._ha_mcp.wait_ready():
                 raise ClaudeError(
                     "Die Home-Assistant-Werkzeuge von Claude starten nicht. Details stehen im Log des Add-ons."
                 )
             started = time.monotonic()
-            code, out, err = await self._exec(self._args(system_prompt, session_id), text)
+            code, out, err = await self._exec(
+                self._args(system_prompt, session_id, level), text, policy_file
+            )
             result = _parse_result(out)
 
             if session_id and (result is None or result.get("is_error")) and _NO_SESSION_PATTERN.search(
                 out + err
             ):
                 _LOGGER.info("Claude-Sitzung %s nicht mehr vorhanden, starte neu", session_id)
-                code, out, err = await self._exec(self._args(system_prompt, None), text)
+                code, out, err = await self._exec(
+                    self._args(system_prompt, None, level), text, policy_file
+                )
                 result = _parse_result(out)
 
             _LOGGER.info(
-                "Claude-Lauf beendet in %.1f s (exit %s)", time.monotonic() - started, code
+                "Claude-Lauf beendet in %.1f s (exit %s, Berechtigung %s)",
+                time.monotonic() - started,
+                code,
+                level,
             )
 
         if result is None:
@@ -446,6 +508,18 @@ async def handle_conversation(request: web.Request) -> web.Response:
 
     language = str(body.get("language") or "de")
     user_name = body.get("user_name") or None
+    # Integrations before 0.2 send no permission and only allow administrators.
+    permission = body.get("permission")
+    if not isinstance(permission, dict):
+        permission = {"level": "admin"}
+    level = normalize_level(permission.get("level"))
+    if level == "none":
+        return web.json_response({"error": "Kein Zugriff auf Claude Assist."}, status=403)
+    exposed = permission.get("exposed_entities")
+    if exposed is not None:
+        if not isinstance(exposed, list):
+            return web.json_response({"error": "invalid exposed_entities"}, status=400)
+        exposed = [str(e) for e in exposed]
     extra = "\n".join(
         part
         for part in (
@@ -465,7 +539,9 @@ async def handle_conversation(request: web.Request) -> web.Response:
             answer, new_session = await runner.run(
                 text,
                 sessions.get(conversation_id),
-                build_system_prompt(language, user_name, extra),
+                build_system_prompt(language, user_name, extra, level, exposed is not None),
+                level,
+                exposed,
             )
         except ClaudeError as err:
             return web.json_response({"error": str(err)}, status=502)
@@ -548,10 +624,13 @@ def create_app() -> web.Application:
     for path in (WORKSPACE, HOME):
         path.mkdir(parents=True, exist_ok=True)
     options = load_options()
+    write_hook_settings()
+    for stale in POLICY_DIR.glob("*.json") if POLICY_DIR.exists() else ():
+        stale.unlink(missing_ok=True)
     ha_mcp = HaMcpServer()
     write_mcp_config(ha_mcp.url)
 
-    app = web.Application(middlewares=[auth_middleware], client_max_size=64 * 1024)
+    app = web.Application(middlewares=[auth_middleware], client_max_size=1024 * 1024)
     app["options"] = options
     app["api_key"] = load_or_create_key()
     app["sessions"] = SessionStore(SESSIONS_FILE)

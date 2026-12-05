@@ -24,5 +24,28 @@
       "already_configured": "Claude Assist ist bereits eingerichtet.",
       "single_instance_allowed": "Claude Assist ist bereits eingerichtet."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Wer darf Claude Assist nutzen",
+        "description": "Wähle für jeden Benutzer eine Stufe. **Kein Zugriff**: wird abgelehnt. **Nur Fragen**: darf fragen, ändert nichts. **Geräte steuern**: darf Geräte schalten und einstellen (Licht, Rollläden, Heizung, Medien, Szenen, Skripte …), keine Änderungen an der Konfiguration. **Konfiguration bearbeiten**: darf zusätzlich Automationen, Skripte, Szenen, Dashboards und Helfer anlegen und ändern; kein Neustart, keine Add-ons, Backups, Updates oder Integrationen. **Vollzugriff**: alles, was Claude Assist kann.\n\nDie letzten beiden Einstellungen gelten für Anfragen ohne angemeldeten Benutzer (Sprachsatelliten, Automationen) und für die Stufe 'Geräte steuern'.",
+        "data": {
+          "no_user_level": "Anfragen ohne Benutzer (Sprachsatelliten, Automationen)",
+          "exposed_only": "'Geräte steuern': nur für Assist freigegebene Entitäten"
+        }
+      }
+    }
+  },
+  "selector": {
+    "level": {
+      "options": {
+        "none": "Kein Zugriff",
+        "read": "Nur Fragen",
+        "control": "Geräte steuern",
+        "edit": "Konfiguration bearbeiten",
+        "admin": "Vollzugriff"
+      }
+    }
   }
 }

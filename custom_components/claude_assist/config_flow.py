@@ -6,13 +6,36 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.const import CONF_HOST, CONF_PORT
+from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import (
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 from homeassistant.helpers.service_info.hassio import HassioServiceInfo
 
 from .api import CannotConnect, ClaudeAssistClient, InvalidAuth
-from .const import CONF_API_KEY, DEFAULT_HOST, DEFAULT_PORT, DOMAIN
+from .const import (
+    CONF_API_KEY,
+    DEFAULT_EXPOSED_ONLY,
+    DEFAULT_HOST,
+    DEFAULT_NO_USER_LEVEL,
+    DEFAULT_PORT,
+    DOMAIN,
+    LEVELS,
+    OPT_EXPOSED_ONLY,
+    OPT_NO_USER_LEVEL,
+    OPT_USER_LEVELS,
+)
+from .permissions import default_level, selectable_users
 
 TITLE = "Claude Assist"
 
@@ -21,6 +44,12 @@ class ClaudeAssistConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Claude Assist."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """Per-user permissions."""
+        return ClaudeAssistOptionsFlow()
 
     def __init__(self) -> None:
         """Initialize the flow."""
@@ -107,3 +136,72 @@ class ClaudeAssistConfigFlow(ConfigFlow, domain=DOMAIN):
             ),
             errors=errors,
         )
+
+
+def _level_selector() -> SelectSelector:
+    return SelectSelector(
+        SelectSelectorConfig(
+            options=LEVELS,
+            translation_key="level",
+            mode=SelectSelectorMode.DROPDOWN,
+        )
+    )
+
+
+class ClaudeAssistOptionsFlow(OptionsFlow):
+    """Who may use Claude Assist, and what they may do."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """One dropdown per user, plus the settings for requests without a user."""
+        users = selectable_users(await self.hass.auth.async_get_users())
+
+        # The form shows a field per user, labelled with the user's name.
+        fields: dict[str, str] = {}  # field label -> user id
+        for user in users:
+            base = user.name or user.id
+            label, n = base, 1
+            while label in fields or label in (OPT_NO_USER_LEVEL, OPT_EXPOSED_ONLY):
+                n += 1
+                label = f"{base} ({n})"
+            fields[label] = user.id
+        by_id = {user.id: user for user in users}
+
+        options = dict(self.config_entry.options)
+        levels: dict[str, str] = dict(options.get(OPT_USER_LEVELS, {}))
+
+        if user_input is not None:
+            new_levels = {
+                user_id: user_input[label]
+                for label, user_id in fields.items()
+                if user_input.get(label) in LEVELS
+            }
+            # Keep settings of users that are currently inactive.
+            for user_id, level in levels.items():
+                new_levels.setdefault(user_id, level)
+            return self.async_create_entry(
+                data={
+                    OPT_USER_LEVELS: new_levels,
+                    OPT_NO_USER_LEVEL: user_input[OPT_NO_USER_LEVEL],
+                    OPT_EXPOSED_ONLY: user_input[OPT_EXPOSED_ONLY],
+                }
+            )
+
+        schema: dict[Any, Any] = {}
+        for label, user_id in fields.items():
+            current = levels.get(user_id, default_level(by_id[user_id]))
+            schema[vol.Required(label, default=current)] = _level_selector()
+        schema[
+            vol.Required(
+                OPT_NO_USER_LEVEL,
+                default=options.get(OPT_NO_USER_LEVEL, DEFAULT_NO_USER_LEVEL),
+            )
+        ] = _level_selector()
+        schema[
+            vol.Required(
+                OPT_EXPOSED_ONLY,
+                default=options.get(OPT_EXPOSED_ONLY, DEFAULT_EXPOSED_ONLY),
+            )
+        ] = bool
+        return self.async_show_form(step_id="init", data_schema=vol.Schema(schema))

@@ -33,6 +33,6 @@ ENV PYTHONUNBUFFERED=1 \
     HA_MCP_DISABLE_UPDATE_CHECK=1 \
     IS_SANDBOX=1
 
-COPY server.py /app/server.py
+COPY server.py policy.py policy_hook.py /app/
 
 CMD ["python", "/app/server.py"]
