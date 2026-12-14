@@ -25,7 +25,15 @@ from typing import Any
 
 from aiohttp import ClientSession, ClientTimeout, web
 
+from gate import (
+    DEFAULT_APPROVAL_ACTIONS,
+    DEFAULT_CONFIRM_TOOLS,
+    is_affirmative,
+    pending_path,
+    take_pending,
+)
 from policy import (
+    LEVELS,
     allowed_tools,
     describe_level,
     hidden_tools,
@@ -45,6 +53,7 @@ WORKSPACE = DATA / "workspace"
 HOME = DATA / "home"
 POLICY_DIR = DATA / "policies"
 HOOK_SETTINGS_FILE = DATA / "hook_settings.json"
+PENDING_DIR = DATA / "pending"
 HOOK_SCRIPT = Path(__file__).with_name("policy_hook.py")
 
 CLAUDE_CMD = shlex.split(os.environ.get("CLAUDE_BIN", "claude"))
@@ -114,13 +123,72 @@ def load_or_create_key() -> str:
     return key
 
 
-def write_mcp_config(url: str) -> None:
-    config = {"mcpServers": {"home-assistant": {"type": "http", "url": url}}}
+_SERVER_NAME = re.compile(r"^[a-z0-9_-]{1,40}$")
+
+
+def extra_mcp_servers(options: dict[str, Any]) -> list[dict[str, str]]:
+    """Valid additional MCP servers from the add-on options.
+
+    Each entry: name, url, optional token (sent as "Authorization: Bearer"),
+    min_level (lowest permission level that may use it, default "admin").
+    """
+    servers: list[dict[str, str]] = []
+    seen: set[str] = {"home-assistant"}
+    for raw in options.get("extra_mcp_servers") or []:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name") or "").strip().lower()
+        url = str(raw.get("url") or "").strip()
+        if not _SERVER_NAME.match(name) or name in seen or not url.startswith(("http://", "https://")):
+            _LOGGER.warning("Zusätzlicher MCP-Server '%s' ist ungültig und wird ignoriert", name)
+            continue
+        seen.add(name)
+        min_level = str(raw.get("min_level") or "admin")
+        servers.append(
+            {
+                "name": name,
+                "url": url,
+                "token": normalize_token(raw.get("token")),
+                "min_level": min_level if min_level in LEVELS and min_level != "none" else "admin",
+            }
+        )
+    return servers
+
+
+def servers_for_level(servers: list[dict[str, str]], level: str) -> list[str]:
+    """Names of the additional MCP servers this permission level may use."""
+    if level not in LEVELS or level == "none":
+        return []
+    rank = LEVELS.index(level)
+    return [s["name"] for s in servers if rank >= LEVELS.index(s["min_level"])]
+
+
+def write_mcp_config(url: str, extra: list[dict[str, str]] | None = None) -> None:
+    servers: dict[str, Any] = {"home-assistant": {"type": "http", "url": url}}
+    for server in extra or []:
+        entry: dict[str, Any] = {"type": "http", "url": server["url"]}
+        if server["token"]:
+            entry["headers"] = {"Authorization": f"Bearer {server['token']}"}
+        servers[server["name"]] = entry
+    config = {"mcpServers": servers}
     MCP_FILE.write_text(json.dumps(config, indent=2), encoding="utf-8")
     MCP_FILE.chmod(0o600)
 
 
-def write_hook_settings() -> None:
+def gate_settings(options: dict[str, Any]) -> dict[str, Any]:
+    """Confirmation and phone-approval settings from the add-on options."""
+    scope = str(options.get("approval_scope") or "satellite")
+    return {
+        "confirm_enabled": bool(options.get("confirm_changes", True)),
+        "confirm_tools": [str(p) for p in options.get("confirm_tools") or []] or DEFAULT_CONFIRM_TOOLS,
+        "approval_notify": [str(n).strip() for n in options.get("approval_notify") or [] if str(n).strip()],
+        "approval_scope": scope if scope in ("satellite", "always", "never") else "satellite",
+        "approval_actions": [str(p) for p in options.get("approval_actions") or []] or DEFAULT_APPROVAL_ACTIONS,
+        "approval_timeout": int(options.get("approval_timeout") or 60),
+    }
+
+
+def write_hook_settings(hook_timeout: int = 15) -> None:
     """Claude Code settings with the PreToolUse hook that enforces permissions."""
     command = shlex.join([sys.executable, str(HOOK_SCRIPT)])
     settings = {
@@ -128,7 +196,7 @@ def write_hook_settings() -> None:
             "PreToolUse": [
                 {
                     "matcher": "mcp__.*",
-                    "hooks": [{"type": "command", "command": command, "timeout": 15}],
+                    "hooks": [{"type": "command", "command": command, "timeout": hook_timeout}],
                 }
             ]
         }
@@ -247,7 +315,13 @@ class SessionStore:
 
 
 def build_system_prompt(
-    language: str, user_name: str | None, extra: str, level: str = "admin", exposed_only: bool = False
+    language: str,
+    user_name: str | None,
+    extra: str,
+    level: str = "admin",
+    exposed_only: bool = False,
+    extra_servers: list[str] | None = None,
+    confirm_enabled: bool = False,
 ) -> str:
     lines = [
         "Du bist Claude Assist, der Assistent dieses Home-Assistant-Systems.",
@@ -267,17 +341,33 @@ def build_system_prompt(
         "in der Integration Claude Assist ändern kann. Versuche nicht, die Grenze zu umgehen.",
         "- Geräte schalten oder einstellen darfst du, soweit erlaubt, direkt, wenn der "
         "Nutzer darum bittet.",
-        "- Bevor du Konfiguration änderst, anlegst oder löschst (Automationen, Skripte, "
-        "Szenen, Helfer, Dashboards, Entitäten, Geräte, Bereiche, Integrationen, "
-        "Add-ons, Backups) oder Home Assistant neu startest: beschreibe kurz und "
-        "verständlich, was du tun willst, und frage mit einer Frage am Ende um "
-        "Bestätigung. Führe die Änderung erst aus, wenn der Nutzer in seiner nächsten "
-        "Nachricht zustimmt.",
+        (
+            "- Änderungen an der Konfiguration und an bestehenden Notizen brauchen eine "
+            "Bestätigung, die das System technisch prüft. Rufe das Werkzeug mit den fertigen "
+            "Angaben auf. Wird es mit 'Bestätigung erforderlich' blockiert, beschreibe kurz, "
+            "was du tun willst, und frage. Stimmt der Nutzer in seiner nächsten Nachricht zu, "
+            "rufe genau dieses Werkzeug noch einmal auf. Manche Aktionen brauchen zusätzlich "
+            "eine Freigabe auf dem Handy des Besitzers; wird sie abgelehnt oder kommt sie "
+            "nicht, sag das dem Nutzer."
+            if confirm_enabled
+            else "- Bevor du Konfiguration änderst, anlegst oder löschst (Automationen, Skripte, "
+            "Szenen, Helfer, Dashboards, Entitäten, Geräte, Bereiche, Integrationen, "
+            "Add-ons, Backups) oder Home Assistant neu startest: beschreibe kurz und "
+            "verständlich, was du tun willst, und frage mit einer Frage am Ende um "
+            "Bestätigung. Führe die Änderung erst aus, wenn der Nutzer in seiner nächsten "
+            "Nachricht zustimmt."
+        ),
         "- Bevor du Automationen, Skripte, Szenen, Helfer oder Dashboards erstellst "
         "oder änderst, lies die Best Practices mit ha_get_skill_guide.",
         "- Sage nach einer Änderung in einem Satz, was du gemacht hast.",
         "- Wenn etwas fehlschlägt, erkläre es in einfachen Worten.",
     ]
+    if extra_servers:
+        lines.append(
+            "- Zusätzlich hast du die Werkzeuge dieser MCP-Server: "
+            + ", ".join(f"'{n}'" for n in extra_servers)
+            + ". Nutze sie, wenn die Anfrage dazu passt."
+        )
     if user_name:
         lines.append(f"- Der Nutzer heißt {user_name}.")
     if extra.strip():
@@ -317,6 +407,8 @@ _NO_SESSION_PATTERN = re.compile(r"no conversation found|session.*not found", re
 class ClaudeRunner:
     def __init__(self, options: dict[str, Any], ha_mcp: "HaMcpServer | None" = None) -> None:
         self._options = options
+        self._extra_servers = extra_mcp_servers(options)
+        self.gate = gate_settings(options)
         self._ha_mcp = ha_mcp
         self._semaphore = asyncio.Semaphore(MAX_PARALLEL_RUNS)
 
@@ -334,7 +426,12 @@ class ClaudeRunner:
         env.pop("ANTHROPIC_API_KEY", None)
         return env
 
+    def extra_server_names(self, level: str) -> list[str]:
+        return servers_for_level(self._extra_servers, level)
+
     def _args(self, system_prompt: str, session_id: str | None, level: str) -> list[str]:
+        permitted = self.extra_server_names(level)
+        blocked = [f"mcp__{s['name']}" for s in self._extra_servers if s["name"] not in permitted]
         args = [
             *CLAUDE_CMD,
             "-p",
@@ -346,9 +443,12 @@ class ClaudeRunner:
             "--settings",
             str(HOOK_SETTINGS_FILE),
             "--allowedTools",
-            ",".join(allowed_tools(level) or ["mcp__home-assistant__ha_get_skill_guide"]),
+            ",".join(
+                (allowed_tools(level) or ["mcp__home-assistant__ha_get_skill_guide"])
+                + [f"mcp__{name}" for name in permitted]
+            ),
             "--disallowedTools",
-            ",".join(DISALLOWED_TOOLS + hidden_tools(level)),
+            ",".join(DISALLOWED_TOOLS + hidden_tools(level) + blocked),
             "--append-system-prompt",
             system_prompt,
         ]
@@ -397,12 +497,49 @@ class ClaudeRunner:
         system_prompt: str,
         level: str = "admin",
         exposed: list[str] | None = None,
+        conversation_id: str = "",
+        satellite: str | None = None,
     ) -> tuple[str, str | None]:
         """Run one turn. Returns (answer, new_session_id)."""
         POLICY_DIR.mkdir(parents=True, exist_ok=True)
         policy_file = POLICY_DIR / f"{uuid.uuid4().hex}.json"
+        gate = self.gate
+        pending_file = pending_path(PENDING_DIR, conversation_id or uuid.uuid4().hex)
+        # Tools Claude asked about in the previous turn are allowed now, if (and
+        # only if) the user agrees in this message. Anything else cancels them.
+        waiting = take_pending(pending_file)
+        allowed = waiting if waiting and is_affirmative(text) else []
+        if waiting:
+            _LOGGER.info(
+                "Bestätigung %s für: %s", "erteilt" if allowed else "nicht erteilt", ", ".join(waiting)
+            )
+        notify = gate["approval_notify"]
+        approval_required = bool(notify) and (
+            gate["approval_scope"] == "always"
+            or (gate["approval_scope"] == "satellite" and satellite is not None)
+        )
         policy_file.write_text(
-            json.dumps({"level": level, "exposed_entities": exposed}), encoding="utf-8"
+            json.dumps(
+                {
+                    "level": level,
+                    "exposed_entities": exposed,
+                    "extra_servers": self.extra_server_names(level),
+                    "confirm": {
+                        "enabled": gate["confirm_enabled"],
+                        "patterns": gate["confirm_tools"],
+                        "allowed": allowed,
+                        "pending_file": str(pending_file),
+                    },
+                    "approval": {
+                        "required": approval_required,
+                        "patterns": gate["approval_actions"],
+                        "notify": notify,
+                        "timeout": gate["approval_timeout"],
+                        "source": f"Sprachsatellit '{satellite}'" if satellite else "Claude Assist",
+                    },
+                }
+            ),
+            encoding="utf-8",
         )
         try:
             return await self._run(text, session_id, system_prompt, level, policy_file)
@@ -507,6 +644,7 @@ async def handle_conversation(request: web.Request) -> web.Response:
         return web.json_response({"error": "text too long"}, status=413)
 
     language = str(body.get("language") or "de")
+    satellite = str(body.get("satellite") or "").strip() or None
     user_name = body.get("user_name") or None
     # Integrations before 0.2 send no permission and only allow administrators.
     permission = body.get("permission")
@@ -539,9 +677,19 @@ async def handle_conversation(request: web.Request) -> web.Response:
             answer, new_session = await runner.run(
                 text,
                 sessions.get(conversation_id),
-                build_system_prompt(language, user_name, extra, level, exposed is not None),
+                build_system_prompt(
+                    language,
+                    user_name,
+                    extra,
+                    level,
+                    exposed is not None,
+                    runner.extra_server_names(level),
+                    runner.gate["confirm_enabled"],
+                ),
                 level,
                 exposed,
+                conversation_id,
+                satellite,
             )
         except ClaudeError as err:
             return web.json_response({"error": str(err)}, status=502)
@@ -624,11 +772,30 @@ def create_app() -> web.Application:
     for path in (WORKSPACE, HOME):
         path.mkdir(parents=True, exist_ok=True)
     options = load_options()
-    write_hook_settings()
+    gate = gate_settings(options)
+    write_hook_settings(gate["approval_timeout"] + 30)
+    _LOGGER.info(
+        "Bestätigung im Chat: %s; Freigabe per Handy: %s",
+        "an" if gate["confirm_enabled"] else "aus",
+        (
+            f"{gate['approval_scope']} an {', '.join(gate['approval_notify'])}"
+            if gate["approval_notify"] and gate["approval_scope"] != "never"
+            else "aus"
+        ),
+    )
     for stale in POLICY_DIR.glob("*.json") if POLICY_DIR.exists() else ():
         stale.unlink(missing_ok=True)
     ha_mcp = HaMcpServer()
-    write_mcp_config(ha_mcp.url)
+    extra = extra_mcp_servers(options)
+    write_mcp_config(ha_mcp.url, extra)
+    for server in extra:
+        _LOGGER.info(
+            "Zusätzlicher MCP-Server '%s' (%s) ab Berechtigung '%s'%s",
+            server["name"],
+            server["url"],
+            server["min_level"],
+            ", mit Token" if server["token"] else "",
+        )
 
     app = web.Application(middlewares=[auth_middleware], client_max_size=1024 * 1024)
     app["options"] = options

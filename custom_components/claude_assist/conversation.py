@@ -14,7 +14,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from . import ClaudeAssistConfigEntry
 from .api import ClaudeAssistError
 from .const import DOMAIN, LEVEL_NONE
-from .permissions import level_for, permission_payload
+from .permissions import level_for, permission_payload, satellite_context, satellite_name
 
 
 async def async_setup_entry(
@@ -32,6 +32,9 @@ class ClaudeAssistEntity(conversation.ConversationEntity):
     _attr_has_entity_name = True
     _attr_name = None
     _attr_supports_streaming = False
+    # Claude controls the home through ha-mcp; this also offers "prefer
+    # handling commands locally" in the Assist pipeline settings.
+    _attr_supported_features = conversation.ConversationEntityFeature.CONTROL
 
     def __init__(self, entry: ClaudeAssistConfigEntry) -> None:
         """Initialize the agent."""
@@ -62,7 +65,8 @@ class ClaudeAssistEntity(conversation.ConversationEntity):
         if user_input.context.user_id:
             user = await self.hass.auth.async_get_user(user_input.context.user_id)
         options = dict(self._entry.options)
-        level = level_for(options, user)
+        device_id = None if user else getattr(user_input, "device_id", None)
+        level = level_for(options, user, device_id)
         if level == LEVEL_NONE:
             return self._error(
                 user_input,
@@ -76,8 +80,16 @@ class ClaudeAssistEntity(conversation.ConversationEntity):
             "conversation_id": chat_log.conversation_id,
             "language": user_input.language,
             "user_name": user.name if user else None,
-            "extra_system_prompt": user_input.extra_system_prompt,
+            "extra_system_prompt": "\n".join(
+                part
+                for part in (
+                    user_input.extra_system_prompt or "",
+                    satellite_context(self.hass, device_id),
+                )
+                if part
+            ),
             "permission": permission_payload(self.hass, options, level),
+            "satellite": satellite_name(self.hass, device_id),
         }
 
         try:

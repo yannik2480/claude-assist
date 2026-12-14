@@ -19,8 +19,29 @@ options:
   model: sonnet
   timeout: 240
   extra_instructions: ""
+  extra_mcp_servers: []
+  confirm_changes: true
+  confirm_tools: []
+  approval_notify: []
+  approval_scope: satellite
+  approval_actions: []
+  approval_timeout: 60
 schema:
   claude_code_oauth_token: password
   model: list(sonnet|opus|haiku)
   timeout: int(30,600)
   extra_instructions: str?
+  extra_mcp_servers:
+    - name: match(^[a-z0-9_-]{1,40}$)
+      url: url
+      token: password?
+      min_level: list(read|control|edit|admin)?
+  confirm_changes: bool
+  confirm_tools:
+    - str
+  approval_notify:
+    - str
+  approval_scope: list(satellite|always|never)
+  approval_actions:
+    - str
+  approval_timeout: int(15,300)

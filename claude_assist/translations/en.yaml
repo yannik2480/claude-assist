@@ -11,3 +11,32 @@ configuration:
   extra_instructions:
     name: Extra instructions
     description: Optional extra instructions for Claude.
+  extra_mcp_servers:
+    name: Additional MCP servers
+    description: >-
+      More MCP servers over HTTP, for example Trilium. Each entry: name
+      (lowercase, no spaces), url, optional token (sent as
+      "Authorization: Bearer") and min_level (lowest permission level that may
+      use it, default admin = full access only).
+  confirm_changes:
+    name: Confirm changes in the chat
+    description: >-
+      Configuration changes and changing or deleting existing notes only run
+      after the user agrees in the next message. Enforced in the hook.
+  confirm_tools:
+    name: Tools that need confirmation
+    description: Empty = default list (see docs). Tool names, * as wildcard.
+  approval_notify:
+    name: Phone approval via
+    description: >-
+      Notify services of the phones that approve sensitive actions, e.g.
+      notify.mobile_app_my_phone. Empty = no phone approval.
+  approval_scope:
+    name: Phone approval for
+    description: satellite = only requests from voice satellites, always, never.
+  approval_actions:
+    name: Actions that need phone approval
+    description: Empty = default list (locks, alarm, deleting, restart). lock.*, alarm_control_panel.alarm_disarm or tool names.
+  approval_timeout:
+    name: Approval timeout (seconds)
+    description: How long to wait for "Allow". After that the action counts as refused.

@@ -13,3 +13,38 @@ configuration:
   extra_instructions:
     name: Zusätzliche Anweisungen
     description: Optional, zum Beispiel "Antworte immer per Du".
+  extra_mcp_servers:
+    name: Zusätzliche MCP-Server
+    description: >-
+      Weitere MCP-Server über HTTP, zum Beispiel Trilium. Je Eintrag: name
+      (klein, ohne Leerzeichen), url, optional token (wird als
+      "Authorization: Bearer" gesendet) und min_level (ab welcher Berechtigung
+      der Server genutzt werden darf, Standard admin = nur Vollzugriff).
+  confirm_changes:
+    name: Änderungen im Chat bestätigen
+    description: >-
+      Konfigurationsänderungen und das Ändern oder Löschen bestehender Notizen
+      werden erst ausgeführt, wenn der Nutzer in seiner nächsten Nachricht
+      zustimmt. Technisch erzwungen im Hook.
+  confirm_tools:
+    name: Bestätigungspflichtige Werkzeuge
+    description: >-
+      Leer = Standardliste (siehe Doku). Werkzeugnamen mit * als Platzhalter,
+      z. B. mcp__home-assistant__ha_config_set_*.
+  approval_notify:
+    name: Freigabe per Handy an
+    description: >-
+      Notify-Dienste der Handys, die heikle Aktionen freigeben, z. B.
+      notify.mobile_app_mein_handy. Leer = keine Freigabe per Handy.
+  approval_scope:
+    name: Freigabe per Handy für
+    description: satellite = nur Anfragen von Sprachsatelliten, always = immer, never = nie.
+  approval_actions:
+    name: Freigabepflichtige Aktionen
+    description: >-
+      Leer = Standardliste (Schlösser, Alarmanlage, Löschen, Neustart).
+      Aktionen wie lock.* oder alarm_control_panel.alarm_disarm, oder
+      Werkzeugnamen.
+  approval_timeout:
+    name: Wartezeit auf die Freigabe (Sekunden)
+    description: So lange wird auf "Erlauben" gewartet. Danach gilt die Aktion als abgelehnt.

@@ -30,12 +30,14 @@ from .const import (
     DEFAULT_NO_USER_LEVEL,
     DEFAULT_PORT,
     DOMAIN,
+    LEVEL_DEFAULT,
     LEVELS,
+    OPT_DEVICE_LEVELS,
     OPT_EXPOSED_ONLY,
     OPT_NO_USER_LEVEL,
     OPT_USER_LEVELS,
 )
-from .permissions import default_level, selectable_users
+from .permissions import default_level, selectable_users, voice_satellites
 
 TITLE = "Claude Assist"
 
@@ -148,6 +150,16 @@ def _level_selector() -> SelectSelector:
     )
 
 
+def _device_level_selector() -> SelectSelector:
+    return SelectSelector(
+        SelectSelectorConfig(
+            options=[LEVEL_DEFAULT, *LEVELS],
+            translation_key="level",
+            mode=SelectSelectorMode.DROPDOWN,
+        )
+    )
+
+
 class ClaudeAssistOptionsFlow(OptionsFlow):
     """Who may use Claude Assist, and what they may do."""
 
@@ -168,8 +180,19 @@ class ClaudeAssistOptionsFlow(OptionsFlow):
             fields[label] = user.id
         by_id = {user.id: user for user in users}
 
+        # One field per voice satellite, labelled "Satellit: <name>".
+        sat_fields: dict[str, str] = {}  # field label -> device id
+        for device in voice_satellites(self.hass):
+            base = f"Satellit: {device.name_by_user or device.name or device.id}"
+            label, n = base, 1
+            while label in sat_fields or label in fields:
+                n += 1
+                label = f"{base} ({n})"
+            sat_fields[label] = device.id
+
         options = dict(self.config_entry.options)
         levels: dict[str, str] = dict(options.get(OPT_USER_LEVELS, {}))
+        device_levels: dict[str, str] = dict(options.get(OPT_DEVICE_LEVELS, {}))
 
         if user_input is not None:
             new_levels = {
@@ -180,9 +203,19 @@ class ClaudeAssistOptionsFlow(OptionsFlow):
             # Keep settings of users that are currently inactive.
             for user_id, level in levels.items():
                 new_levels.setdefault(user_id, level)
+            new_device_levels = {
+                device_id: user_input[label]
+                for label, device_id in sat_fields.items()
+                if user_input.get(label) in LEVELS
+            }
+            # Keep settings of satellites that are currently gone.
+            for device_id, level in device_levels.items():
+                if device_id not in sat_fields.values():
+                    new_device_levels.setdefault(device_id, level)
             return self.async_create_entry(
                 data={
                     OPT_USER_LEVELS: new_levels,
+                    OPT_DEVICE_LEVELS: new_device_levels,
                     OPT_NO_USER_LEVEL: user_input[OPT_NO_USER_LEVEL],
                     OPT_EXPOSED_ONLY: user_input[OPT_EXPOSED_ONLY],
                 }
@@ -198,6 +231,9 @@ class ClaudeAssistOptionsFlow(OptionsFlow):
                 default=options.get(OPT_NO_USER_LEVEL, DEFAULT_NO_USER_LEVEL),
             )
         ] = _level_selector()
+        for label, device_id in sat_fields.items():
+            current = device_levels.get(device_id, LEVEL_DEFAULT)
+            schema[vol.Required(label, default=current)] = _device_level_selector()
         schema[
             vol.Required(
                 OPT_EXPOSED_ONLY,

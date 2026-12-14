@@ -2,6 +2,7 @@
 
 # Claude Assist
 
+
 **Claude Code as a conversation agent for Home Assistant Assist, running on your Claude subscription. No API key needed.**
 
 Claude Assist puts Claude in the Assist dialog you already use, so it is
@@ -85,6 +86,13 @@ Open Assist (the chat bubble at the top right, or press `a`) and start talking.
 | Model | `sonnet` | `sonnet`, `opus` (more thorough, slower) or `haiku` (faster). |
 | Timeout | `240` | Seconds Claude may take for one answer (30–600). |
 | Extra instructions | – | Added to Claude's system prompt, e.g. house rules or naming conventions. |
+| Additional MCP servers | – | `name`, `url`, optional `token` (sent as Bearer) and `min_level`. |
+| Confirm changes in the chat | on | Technical two-step confirmation for configuration changes. |
+| Tools that need confirmation | – | Empty = default list. Tool names, `*` as wildcard. |
+| Phone approval via | – | `notify.mobile_app_…` services. Empty = off. |
+| Phone approval for | `satellite` | `satellite`, `always` or `never`. |
+| Actions that need phone approval | – | Empty = default list. `lock.*`, `alarm_control_panel.alarm_disarm` or tool names. |
+| Approval timeout | `60` | Seconds to wait for "Allow" (15–300). |
 
 ## Who may use it: permission levels
 
@@ -103,6 +111,7 @@ Defaults: administrators get **Full access**, everyone else **No access**.
 Two more settings on the same page:
 
 - **Requests without a user** (voice satellites, automations): default **No access**.
+- **Satellite: …**: one level per voice satellite; "default" falls back to *Requests without a user*.
 - **"Control devices": only entities exposed to Assist** (default on). Then
   these users can only control entities you exposed under *Settings → Voice
   assistants → Expose*.
@@ -121,14 +130,16 @@ conservative:
 - **Asks before changing things.** Before it creates, edits or deletes
   configuration, or restarts Home Assistant, Claude describes the change and
   waits for your "yes" in the next message. Controlling devices happens
-  directly.
+  directly. With *Confirm changes in the chat* on (default), the `PreToolUse` hook enforces this.
+- **Phone approval**: sensitive actions can require an "Allow" tap
+  in the companion app, by default for voice satellites only.
 - **Home Assistant tools only.** Claude Code's shell, file, web and sub-agent
   tools are disabled. It only gets the ha-mcp tools.
 - **Not exposed.** The add-on's API is reachable only on the internal
   Supervisor network and requires a key. ha-mcp listens on localhost only.
 
-The confirmation step is an instruction to the model, not a technical lock.
-Keep backups, as you would with any tool that can edit your configuration.
+The confirmation step is a technical lock in the `PreToolUse` hook (option
+*Confirm changes in the chat*). Keep backups, as you would with any tool that can edit your configuration.
 
 ## Good to know
 
