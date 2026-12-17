@@ -1,0 +1,67 @@
+# Builds the standalone container image (amd64 + arm64) and pushes it to the
+# GitHub Container Registry as ghcr.io/<owner>/claude-assist.
+# Tags: latest (main), the add-on version from claude_assist/config.yaml,
+# and sha-<commit>. Pull requests are built but not pushed.
+name: Docker image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "claude_assist/**"
+      - ".github/workflows/docker-image.yml"
+  pull_request:
+    paths:
+      - "claude_assist/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: version
+        run: |
+          version=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' claude_assist/config.yaml)
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/claude-assist
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ steps.version.outputs.version }},enable={{is_default_branch}}
+            type=sha
+            type=ref,event=pr
+          labels: |
+            org.opencontainers.image.title=Claude Assist
+            org.opencontainers.image.description=Claude Code as a Home Assistant Assist agent (standalone container)
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: claude_assist
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

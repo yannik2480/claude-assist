@@ -1,0 +1,30 @@
+# Home Assistant and Claude Assist on one private Docker network.
+# Use this file instead of docker-compose.yml:
+#   docker compose -f docker-compose.bridge.yml up -d
+# Step-by-step guide: README.md
+services:
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: homeassistant
+    restart: unless-stopped
+    volumes:
+      - ./ha-config:/config
+    ports:
+      - "8123:8123"
+    networks: [ha]
+
+  claude-assist:
+    image: ghcr.io/yannik2480/claude-assist:latest
+    container_name: claude-assist
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HA_URL: http://homeassistant:8123          # service name on the network
+      CLAUDE_ASSIST_HOST: claude-assist          # host to enter in the integration
+    volumes:
+      - ./data:/data
+    networks: [ha]                               # no published port needed
+    depends_on: [homeassistant]
+
+networks:
+  ha: {}

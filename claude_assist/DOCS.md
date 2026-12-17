@@ -15,15 +15,49 @@ offer it as a conversation agent in the Assist dialog.
 
 ## Additional MCP servers
 
-Under **Additional MCP servers** you can add more MCP servers that Claude may
-use, for example Trilium:
+Under **Additional MCP servers** you can add more MCP servers (HTTP) that
+Claude may use, for example Trilium as a long-term memory. Each entry:
+
+| Field | Meaning |
+|---|---|
+| `name` | Short name, lowercase letters, digits, `-`, `_` (tools appear as `mcp__<name>__…`) |
+| `url` | The server's MCP endpoint, `http://` or `https://` |
+| `min_level` | Lowest permission level that may use it: `read`, `control`, `edit` or `admin` (default) |
+| *sign-in* | One of the ways below, or none for servers without authentication |
+
+**How to sign in** (pick what the server expects):
+
+| Server expects | Fields | Sent as |
+|---|---|---|
+| Bearer token (Trilium ETAPI, most APIs) | `token` | `Authorization: Bearer <token>` |
+| User name and password (Basic auth) | `username`, `password` | `Authorization: Basic <base64>` |
+| API key in its own header | `header_name`, `header_value` | e.g. `X-API-Key: <value>` |
+| Other `Authorization` schemes, e.g. `Token abc` | `header_name: Authorization`, `header_value: Token abc` | as given |
+| Several headers (standalone `config.yaml` only) | `headers` (mapping) | each header as given |
+
+Examples:
 
 ```yaml
 - name: trilium
   url: https://notes.example.com/mcp
-  token: <ETAPI token>   # sent as "Authorization: Bearer <token>"
-  min_level: admin       # read | control | edit | admin (default admin)
+  token: <ETAPI token>
+  min_level: admin
+- name: wiki
+  url: https://wiki.example.com/mcp
+  username: claude
+  password: <password>
+  min_level: edit
+- name: tickets
+  url: https://tickets.example.com/mcp
+  header_name: X-API-Key
+  header_value: <key>
 ```
+
+Secret values (`token`, `password`, `header_value`) are hidden in the add-on
+configuration and never written to the log; the log only names the method
+("Token", "Basic", "Header X-API-Key"). If the same header comes from two
+fields, the later one in the table above wins and the log says so.
+OAuth sign-in in the browser (e.g. Notion, GitHub) is not supported yet.
 
 Only users with at least `min_level` get these tools. The hook blocks them for
 everyone else.

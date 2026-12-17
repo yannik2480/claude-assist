@@ -15,9 +15,11 @@ configuration:
     name: Additional MCP servers
     description: >-
       More MCP servers over HTTP, for example Trilium. Each entry: name
-      (lowercase, no spaces), url, optional token (sent as
-      "Authorization: Bearer") and min_level (lowest permission level that may
-      use it, default admin = full access only).
+      (lowercase, no spaces), url, min_level (lowest permission level that may
+      use it, default admin = full access only) and optionally how to sign in:
+      token (sent as "Authorization: Bearer"), username + password (Basic
+      auth) or header_name + header_value (one custom header such as
+      X-API-Key). See the documentation.
   confirm_changes:
     name: Confirm changes in the chat
     description: >-

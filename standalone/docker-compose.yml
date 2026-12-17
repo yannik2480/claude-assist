@@ -1,0 +1,17 @@
+# Claude Assist next to a Home Assistant container that runs with
+# `network_mode: host` (the usual setup). Step-by-step guide: README.md
+services:
+  claude-assist:
+    image: ghcr.io/yannik2480/claude-assist:latest
+    container_name: claude-assist
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HA_URL: http://host.docker.internal:8123   # Home Assistant on the Docker host
+      CLAUDE_ASSIST_HOST: 127.0.0.1              # host to enter in the integration
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8099:8099"                    # only reachable from this host
+    volumes:
+      - ./data:/data                             # config.yaml, key, sessions

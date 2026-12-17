@@ -1,0 +1,62 @@
+# Claude Assist settings (standalone container)
+# --------------------------------------------
+# Same options as the Home Assistant add-on. Every key is optional; a key that
+# is left out keeps the default shown here. Secrets belong in .env and are
+# referenced as ${NAME}. Restart the container after a change:
+#   docker compose restart claude-assist
+# Check the file without starting the service:
+#   docker compose run --rm claude-assist check
+
+# Claude model: sonnet (balanced), opus (most thorough, slower), haiku (fastest)
+model: sonnet
+
+# Seconds Claude may take for one answer (30-600)
+timeout: 240
+
+# Extra instructions added to Claude's system prompt, e.g. house rules
+extra_instructions: ""
+
+# Additional MCP servers over HTTP (e.g. Trilium as a long-term memory).
+#   name       lowercase letters, digits, - and _
+#   url        the server's MCP endpoint
+#   min_level  lowest permission level that may use it:
+#              read, control, edit or admin (default admin = full access only)
+# Sign-in, whatever the server expects (or nothing):
+#   token                        -> Authorization: Bearer <token>
+#   username + password          -> Authorization: Basic (user name/password)
+#   header_name + header_value   -> one custom header, e.g. X-API-Key
+#   headers                      -> any number of headers, "Name: value"
+extra_mcp_servers: []
+#  - name: trilium
+#    url: https://notes.example.com/mcp
+#    token: ${TRILIUM_TOKEN}
+#    min_level: admin
+#  - name: wiki
+#    url: https://wiki.example.com/mcp
+#    username: claude
+#    password: ${WIKI_PASSWORD}
+#  - name: tickets
+#    url: https://tickets.example.com/mcp
+#    headers:
+#      X-API-Key: ${TICKETS_KEY}
+#      X-Tenant: haus9
+
+# Confirmation in the chat: configuration changes (automations, dashboards,
+# helpers, restart ...) and changing or deleting existing notes only run after
+# the user agrees in the next message.
+confirm_changes: true
+# Tools that need this confirmation. Empty = built-in default list.
+# Tool names, * as wildcard, e.g. mcp__home-assistant__ha_config_set_*
+confirm_tools: []
+
+# Approval on the phone: sensitive actions send a notification with
+# Allow / Deny to these notify services of the Home Assistant companion app.
+# Empty = no phone approval. Example: [notify.mobile_app_my_phone]
+approval_notify: []
+# When to ask: satellite (only requests from voice satellites), always, never
+approval_scope: satellite
+# Actions that need approval. Empty = default list (locks, alarm, deleting,
+# restart). Actions like lock.* or alarm_control_panel.alarm_disarm, or tool names.
+approval_actions: []
+# Seconds to wait for "Allow" (15-300). No answer counts as denied.
+approval_timeout: 60

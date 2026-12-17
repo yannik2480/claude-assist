@@ -1,0 +1,285 @@
+"""Where Claude Assist runs: as a Home Assistant add-on or as a standalone container.
+
+Add-on (Supervisor): options come from ``/data/options.json`` (written by the
+Supervisor from the add-on configuration) and Home Assistant is reached
+through the Supervisor proxy with ``SUPERVISOR_TOKEN``.
+
+Standalone (Docker / Docker Compose next to a Home Assistant container):
+options come from ``/data/config.yaml`` plus a few environment variables, and
+Home Assistant is reached at ``HA_URL`` with a long-lived access token
+(``HA_TOKEN``).
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import logging
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+_LOGGER = logging.getLogger("claude_assist")
+
+DATA = Path(os.environ.get("CLAUDE_ASSIST_DATA", "/data"))
+OPTIONS_FILE = DATA / "options.json"
+CONFIG_FILE = Path(os.environ.get("CLAUDE_ASSIST_CONFIG", str(DATA / "config.yaml")))
+
+SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
+STANDALONE = not SUPERVISOR_TOKEN
+
+# Defaults of the add-on configuration (config.yaml of the add-on).
+DEFAULTS: dict[str, Any] = {
+    "claude_code_oauth_token": "",
+    "model": "sonnet",
+    "timeout": 240,
+    "extra_instructions": "",
+    "extra_mcp_servers": [],
+    "confirm_changes": True,
+    "confirm_tools": [],
+    "approval_notify": [],
+    "approval_scope": "satellite",
+    "approval_actions": [],
+    "approval_timeout": 60,
+}
+
+# Environment variables that override single options in standalone mode.
+ENV_OPTIONS = {
+    "CLAUDE_CODE_OAUTH_TOKEN": "claude_code_oauth_token",
+    "CLAUDE_ASSIST_MODEL": "model",
+    "CLAUDE_ASSIST_TIMEOUT": "timeout",
+}
+
+CONFIG_TEMPLATE = """\
+# Claude Assist settings (standalone container)
+# --------------------------------------------
+# Same options as the Home Assistant add-on. Every key is optional; a key that
+# is left out keeps the default shown here. Secrets belong in .env and are
+# referenced as ${NAME}. Restart the container after a change:
+#   docker compose restart claude-assist
+# Check the file without starting the service:
+#   docker compose run --rm claude-assist check
+
+# Claude model: sonnet (balanced), opus (most thorough, slower), haiku (fastest)
+model: sonnet
+
+# Seconds Claude may take for one answer (30-600)
+timeout: 240
+
+# Extra instructions added to Claude's system prompt, e.g. house rules
+extra_instructions: ""
+
+# Additional MCP servers over HTTP (e.g. Trilium as a long-term memory).
+#   name       lowercase letters, digits, - and _
+#   url        the server's MCP endpoint
+#   min_level  lowest permission level that may use it:
+#              read, control, edit or admin (default admin = full access only)
+# Sign-in, whatever the server expects (or nothing):
+#   token                        -> Authorization: Bearer <token>
+#   username + password          -> Authorization: Basic (user name/password)
+#   header_name + header_value   -> one custom header, e.g. X-API-Key
+#   headers                      -> any number of headers, "Name: value"
+extra_mcp_servers: []
+#  - name: trilium
+#    url: https://notes.example.com/mcp
+#    token: ${TRILIUM_TOKEN}
+#    min_level: admin
+#  - name: wiki
+#    url: https://wiki.example.com/mcp
+#    username: claude
+#    password: ${WIKI_PASSWORD}
+#  - name: tickets
+#    url: https://tickets.example.com/mcp
+#    headers:
+#      X-API-Key: ${TICKETS_KEY}
+#      X-Tenant: haus9
+
+# Confirmation in the chat: configuration changes (automations, dashboards,
+# helpers, restart ...) and changing or deleting existing notes only run after
+# the user agrees in the next message.
+confirm_changes: true
+# Tools that need this confirmation. Empty = built-in default list.
+# Tool names, * as wildcard, e.g. mcp__home-assistant__ha_config_set_*
+confirm_tools: []
+
+# Approval on the phone: sensitive actions send a notification with
+# Allow / Deny to these notify services of the Home Assistant companion app.
+# Empty = no phone approval. Example: [notify.mobile_app_my_phone]
+approval_notify: []
+# When to ask: satellite (only requests from voice satellites), always, never
+approval_scope: satellite
+# Actions that need approval. Empty = default list (locks, alarm, deleting,
+# restart). Actions like lock.* or alarm_control_panel.alarm_disarm, or tool names.
+approval_actions: []
+# Seconds to wait for "Allow" (15-300). No answer counts as denied.
+approval_timeout: 60
+"""
+
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def where() -> str:
+    """Short German phrase for messages: where the user changes settings."""
+    return "im Container (.env bzw. config.yaml)" if STANDALONE else "in der Konfiguration des Add-ons"
+
+
+def log_hint() -> str:
+    return "im Log des Containers" if STANDALONE else "im Log des Add-ons"
+
+
+def _expand(value: Any) -> Any:
+    """Replace ${VAR} in strings with environment variables (secrets stay in .env)."""
+    if isinstance(value, str):
+
+        def env(m: re.Match) -> str:
+            if m.group(1) not in os.environ:
+                _missing_env.add(m.group(1))
+            return os.environ.get(m.group(1), "")
+
+        return _ENV_REF.sub(env, value)
+    if isinstance(value, list):
+        return [_expand(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _expand(v) for k, v in value.items()}
+    return value
+
+
+# Problems found in the standalone configuration, for the start banner and `check`.
+ISSUES: list[str] = []
+
+
+def _issue(message: str) -> None:
+    ISSUES.append(message)
+    _LOGGER.warning("Konfiguration: %s", message)
+
+
+def _suggest(key: str, known: list[str]) -> str:
+    match = difflib.get_close_matches(key, known, n=1, cutoff=0.6)
+    return f", meintest du '{match[0]}'?" if match else ""
+
+
+def _clean(options: dict[str, Any]) -> dict[str, Any]:
+    """Validate standalone options (the Supervisor validates add-on options)."""
+    known = list(DEFAULTS)
+    for key in options:
+        if key not in DEFAULTS:
+            _issue(f"Unbekannte Option '{key}' wird ignoriert{_suggest(key, known)}")
+    out = {**DEFAULTS, **{k: v for k, v in options.items() if k in DEFAULTS and v is not None}}
+    if out["model"] not in ("sonnet", "opus", "haiku"):
+        _issue(f"model '{out['model']}' gibt es nicht (sonnet, opus oder haiku), nehme sonnet")
+        out["model"] = "sonnet"
+    for key, lo, hi in (("timeout", 30, 600), ("approval_timeout", 15, 300)):
+        try:
+            value = int(out[key])
+        except (TypeError, ValueError):
+            _issue(f"{key} muss eine Zahl sein ({lo}-{hi}), nehme {DEFAULTS[key]}")
+            out[key] = DEFAULTS[key]
+            continue
+        if not lo <= value <= hi:
+            _issue(f"{key} {value} liegt außerhalb von {lo}-{hi}, nehme {min(hi, max(lo, value))}")
+        out[key] = min(hi, max(lo, value))
+    for key in ("extra_mcp_servers", "confirm_tools", "approval_notify", "approval_actions"):
+        if isinstance(out[key], str):
+            out[key] = [out[key]] if out[key].strip() else []
+        if not isinstance(out[key], list):
+            _issue(f"{key} muss eine Liste sein, wird ignoriert")
+            out[key] = []
+    if out["approval_scope"] not in ("satellite", "always", "never"):
+        _issue(f"approval_scope '{out['approval_scope']}' gibt es nicht (satellite, always, never), nehme satellite")
+        out["approval_scope"] = "satellite"
+    for notify in out["approval_notify"]:
+        if not str(notify).startswith("notify."):
+            _issue(f"approval_notify '{notify}' sollte mit 'notify.' beginnen, z. B. notify.mobile_app_mein_handy")
+    server_keys = ["name", "url", "token", "username", "password", "header_name", "header_value", "headers", "min_level"]
+    for i, server in enumerate(out["extra_mcp_servers"], 1):
+        if not isinstance(server, dict):
+            _issue(f"extra_mcp_servers Eintrag {i} muss name/url/... enthalten")
+            continue
+        for key in server:
+            if key not in server_keys:
+                _issue(f"extra_mcp_servers Eintrag {i}: unbekannter Schlüssel '{key}'{_suggest(key, server_keys)}")
+        if not server.get("name") or not server.get("url"):
+            _issue(f"extra_mcp_servers Eintrag {i}: name und url sind Pflicht")
+        for first, second in (("username", "password"), ("header_name", "header_value")):
+            if bool(server.get(first)) != bool(server.get(second)) and server.get(second) != "":
+                _issue(f"extra_mcp_servers Eintrag {i}: {first} und {second} gehören zusammen")
+        for key in ("token", "password", "header_value"):
+            if server.get(key) == "":
+                _issue(f"extra_mcp_servers Eintrag {i}: {key} ist leer (fehlt die Variable in .env?)")
+    for match in _missing_env:
+        _issue(f"Umgebungsvariable {match} ist nicht gesetzt (in .env eintragen)")
+    out["confirm_changes"] = bool(out["confirm_changes"])
+    return out
+
+
+_missing_env: set[str] = set()
+
+
+def write_template() -> bool:
+    """Standalone first start: write a commented config.yaml. True if written."""
+    if not STANDALONE or CONFIG_FILE.exists() or OPTIONS_FILE.exists():
+        return False
+    try:
+        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        CONFIG_FILE.write_text(CONFIG_TEMPLATE, encoding="utf-8")
+    except OSError as err:
+        _LOGGER.warning("Konnte %s nicht anlegen: %s", CONFIG_FILE, err)
+        return False
+    _LOGGER.info("Vorlage %s angelegt (mit Erklärungen zu allen Optionen)", CONFIG_FILE)
+    return True
+
+
+def load_options() -> dict[str, Any]:
+    """Options for this run, from the add-on or from the standalone configuration."""
+    if not STANDALONE or OPTIONS_FILE.exists():
+        try:
+            return json.loads(OPTIONS_FILE.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+    options: dict[str, Any] = {}
+    ISSUES.clear()
+    _missing_env.clear()
+    write_template()
+    if CONFIG_FILE.exists():
+        import yaml  # only needed standalone
+
+        try:
+            loaded = yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError as err:
+            raise SystemExit(
+                f"{CONFIG_FILE} ist kein gültiges YAML (oft falsche Einrückung oder Tabs): {err}"
+            ) from err
+        if not isinstance(loaded, dict):
+            raise SystemExit(f"{CONFIG_FILE} muss aus Zeilen 'option: wert' bestehen")
+        options = _expand(loaded)
+        _LOGGER.info("Konfiguration aus %s geladen", CONFIG_FILE)
+    else:
+        _LOGGER.info("Keine %s gefunden, nutze Standardwerte und Umgebungsvariablen", CONFIG_FILE)
+    for env, key in ENV_OPTIONS.items():
+        if os.environ.get(env):
+            options[key] = os.environ[env]
+    return _clean(options)
+
+
+def ha_url() -> str:
+    """Base URL of the Home Assistant API (without /api)."""
+    if not STANDALONE:
+        return "http://supervisor/core"
+    return (os.environ.get("HA_URL") or "http://homeassistant:8123").rstrip("/")
+
+
+def ha_token() -> str:
+    return SUPERVISOR_TOKEN or os.environ.get("HA_TOKEN", "")
+
+
+def ha_websocket_url() -> str:
+    if not STANDALONE:
+        return "ws://supervisor/core/websocket"
+    return re.sub(r"^http", "ws", ha_url()) + "/api/websocket"
+
+
+def export_for_children() -> None:
+    """Hand Home Assistant access to subprocesses (the policy hook runs inside Claude Code)."""
+    os.environ["CLAUDE_ASSIST_HA_TOKEN"] = ha_token()
+    os.environ.setdefault("CLAUDE_ASSIST_WS_URL", ha_websocket_url())

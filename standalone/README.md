@@ -1,0 +1,205 @@
+# Claude Assist as a standalone container
+
+Run Claude Assist next to a Home Assistant **container** (no Supervisor, no
+add-ons). It is the same image and code as the add-on: without a
+`SUPERVISOR_TOKEN` it starts in standalone mode, reads its settings from
+`data/config.yaml` and `.env`, and talks to Home Assistant over its normal API.
+
+```
+Assist dialog ──► Claude Assist integration ──HTTP :8099──► claude-assist container
+(in Home Assistant)                                          ├─ Claude Code (your subscription)
+                                                             └─ ha-mcp ──HA_URL + HA_TOKEN──► Home Assistant
+```
+
+## What you need
+
+- Docker with the Compose plugin, `amd64` or `arm64`
+- Home Assistant 2026.6 or newer, running as a container
+- A Claude Pro or Max subscription
+- An administrator account in Home Assistant (for the access token)
+
+## Setup in 6 steps
+
+**1. Get the files.** Copy this folder (`docker-compose.yml`,
+`docker-compose.bridge.yml`, `.env.example`) to the Docker host, e.g.
+`~/claude-assist/`.
+
+**2. Pick the network variant.**
+
+| Your Home Assistant container runs … | Use | `HA_URL` | Host for the integration |
+|---|---|---|---|
+| with `network_mode: host` (most common) | `docker-compose.yml` | `http://host.docker.internal:8123` | `127.0.0.1` |
+| on a Docker network (bridge) | `docker-compose.bridge.yml` (or copy its `claude-assist` service into your own compose file) | `http://homeassistant:8123` (the HA service name) | `claude-assist` |
+
+Not sure? `docker inspect homeassistant --format '{{.HostConfig.NetworkMode}}'`
+prints `host` for the first case.
+
+**3. Create `.env`.**
+```bash
+cp .env.example .env
+```
+
+**4. Fill in the two tokens** in `.env`:
+
+- `CLAUDE_CODE_OAUTH_TOKEN`: a long-lived (1 year) token for your Claude
+  subscription. `claude setup-token` *is* the sign-in: it needs no earlier
+  login, no running service and no token in `.env`. Choose one way:
+
+  **a) In the container, on the Docker host** (no second computer needed)
+  ```bash
+  docker compose run --rm -it claude-assist claude setup-token
+  ```
+  This starts a one-off container that only runs `claude setup-token` (the
+  service is not started, nothing is stored). It prints a sign-in link because
+  the container has no browser:
+  1. Open the link in a browser on any device (phone, laptop).
+  2. Sign in with the Claude account that has the Pro/Max subscription and
+     allow access.
+  3. Copy the code shown in the browser and paste it into the terminal.
+  4. The terminal prints the token `sk-ant-oat01-…`. Copy it completely
+     (it may wrap across lines; line breaks are removed automatically).
+
+  **b) With Claude Code on another computer** (Windows, macOS, Linux)
+  1. Install Claude Code, see
+     [code.claude.com/docs](https://code.claude.com/docs/en/overview).
+  2. In a terminal run `claude setup-token`. A browser window opens; sign in
+     and allow access (if no browser opens, use the printed link as in a).
+  3. Copy the printed `sk-ant-oat01-…` token.
+
+  Either way, put it into `.env` as `CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-…`.
+  The token is only shown once; if it gets lost, just create a new one.
+- `HA_TOKEN`: in Home Assistant open your profile (bottom left) → *Security*
+  → *Long-lived access tokens* → *Create token*. Use an **administrator**
+  account.
+
+**5. Check and start.**
+```bash
+docker compose run --rm claude-assist check   # tests settings, HA access and the Claude login
+docker compose up -d
+docker compose logs claude-assist             # shows host, port and key
+```
+The first start writes `data/config.yaml` with every option explained. The
+defaults work; change it only if you want to.
+
+**6. Add the integration in Home Assistant.** Install *Claude Assist* from
+the Marketplace (HACS), restart Home Assistant, then *Settings → Devices &
+services → Add integration → Claude Assist* and enter the **host**, port
+**8099** and the **key** from the log. Finally pick Claude Assist as the
+conversation agent under *Settings → Voice assistants*.
+
+## Settings
+
+### `.env` (secrets and environment)
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `CLAUDE_CODE_OAUTH_TOKEN` | yes | Claude subscription token from `claude setup-token` |
+| `HA_TOKEN` | yes | Long-lived access token of a Home Assistant administrator |
+| `HA_URL` | – | Home Assistant address, set in the compose file (default `http://homeassistant:8123`) |
+| `CLAUDE_ASSIST_HOST` | – | Host shown in the log for the integration (compose file sets it) |
+| `CLAUDE_ASSIST_API_KEY` | – | Fixed key for the integration; empty = generated once into `data/api_key` |
+| `CLAUDE_ASSIST_MODEL`, `CLAUDE_ASSIST_TIMEOUT` | – | Override `model` / `timeout` from `config.yaml` |
+| any other, e.g. `TRILIUM_TOKEN` | – | Used in `config.yaml` as `${TRILIUM_TOKEN}` |
+
+### `data/config.yaml` (behaviour)
+
+The same options as the add-on. Every key is optional; the file written on the
+first start (also in [`config.example.yaml`](config.example.yaml)) explains each one.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `model` | `sonnet` | `sonnet`, `opus` (more thorough, slower) or `haiku` (fastest) |
+| `timeout` | `240` | Seconds per answer, 30–600 |
+| `extra_instructions` | `""` | Added to Claude's system prompt (house rules, naming) |
+| `extra_mcp_servers` | `[]` | More MCP servers: `name`, `url`, `min_level` (`read`/`control`/`edit`/`admin`, default `admin`) and the sign-in, see [below](#signing-in-to-additional-mcp-servers) |
+| `confirm_changes` | `true` | Configuration changes run only after the user agrees in the next message |
+| `confirm_tools` | `[]` | Tools that need that confirmation; empty = default list, `*` as wildcard |
+| `approval_notify` | `[]` | Notify services for phone approval, e.g. `notify.mobile_app_my_phone`; empty = off |
+| `approval_scope` | `satellite` | Phone approval for `satellite` requests only, `always` or `never` |
+| `approval_actions` | `[]` | Actions that need phone approval; empty = locks, alarm, deleting, restart |
+| `approval_timeout` | `60` | Seconds to wait for *Allow*, 15–300 |
+
+Example with Trilium as a memory and phone approval:
+
+```yaml
+model: sonnet
+extra_mcp_servers:
+  - name: trilium
+    url: https://notes.example.com/mcp
+    token: ${TRILIUM_TOKEN}      # TRILIUM_TOKEN=… in .env
+    min_level: admin
+approval_notify: [notify.mobile_app_my_phone]
+```
+
+### Signing in to additional MCP servers
+
+Each entry in `extra_mcp_servers` uses whatever the server expects; secrets go
+into `.env` and are referenced as `${NAME}`:
+
+| Server expects | In `config.yaml` | Sent as |
+|---|---|---|
+| Bearer token | `token: ${MY_TOKEN}` | `Authorization: Bearer …` |
+| User name and password | `username: claude` + `password: ${MY_PASSWORD}` | `Authorization: Basic …` |
+| API key in its own header | `header_name: X-API-Key` + `header_value: ${MY_KEY}` | `X-API-Key: …` |
+| Several headers or another scheme | `headers:` with `Name: value` lines | as given |
+| Nothing | – | – |
+
+```yaml
+extra_mcp_servers:
+  - name: wiki
+    url: https://wiki.example.com/mcp
+    username: claude
+    password: ${WIKI_PASSWORD}
+    min_level: edit
+  - name: tickets
+    url: https://tickets.example.com/mcp
+    headers:
+      Authorization: Token ${TICKETS_TOKEN}
+      X-Tenant: haus9
+```
+
+The log and `check` show the method per server ("Token", "Basic", "Header
+X-API-Key"), never the secret. If two fields set the same header, the later one
+in the table wins and the log says so. OAuth sign-in in the browser (Notion,
+GitHub …) is not supported yet.
+
+After a change: `docker compose restart claude-assist`. Typos are reported at
+start and by `check`, with a suggestion ("did you mean …").
+
+Who may use Claude Assist (permission levels per user and per voice satellite)
+is set in the **integration** in Home Assistant, exactly as with the add-on.
+
+## Everyday commands
+
+| Task | Command |
+|---|---|
+| Check settings and connections | `docker compose run --rm claude-assist check` |
+| Show host, port and key again | `docker compose logs claude-assist \| grep "Integration einrichten"` |
+| Update | `docker compose pull && docker compose up -d` |
+| New Claude token (after a year) | `docker compose run --rm -it claude-assist claude setup-token` (or `claude setup-token` on another computer), put it in `.env`, `docker compose up -d` |
+
+## Troubleshooting
+
+| Message (log or `check`) | Fix |
+|---|---|
+| `HA_TOKEN fehlt` | Create the long-lived token (step 4) and put it in `.env` |
+| `lehnt HA_TOKEN ab` | Token wrong or deleted; create a new one with an administrator account |
+| `Home Assistant unter … nicht erreichbar` | `HA_URL` does not match the network variant (step 2) |
+| `Claude-Token fehlt` / `Claude-Anmeldung fehlgeschlagen` | Create a new token with `claude setup-token` and copy it completely |
+| `Unbekannte Option '…'` | Typo in `config.yaml`; the message suggests the right name |
+| `Umgebungsvariable … ist nicht gesetzt` | `config.yaml` uses `${NAME}` but `.env` has no `NAME=` |
+| MCP server tools missing or `401` from an extra server | Check the sign-in fields and the secret in `.env`; `check` shows which method is used |
+| `config.yaml ist kein gültiges YAML` | Usually indentation or tabs; indent with spaces |
+| Integration: cannot connect | Host/port from the log; with `network_mode: host` the port must be published on `127.0.0.1:8099` |
+| `docker compose pull`: unauthorized | The image package is private on GitHub: make it public (GitHub → Packages → claude-assist → Package settings) or `docker login ghcr.io` |
+
+## Security
+
+- `HA_TOKEN` gives full administrator access to Home Assistant, the same
+  access the add-on gets from the Supervisor. Keep `.env` private. Claude only
+  uses it through the permission levels, confirmations and phone approvals,
+  which the hook checks for every single tool call.
+- Port 8099 needs no internet access. Publish it on `127.0.0.1` only, or not
+  at all on a shared Docker network. Requests also need the key.
+- `data/` holds the integration key and conversation sessions; back it up
+  with your Home Assistant configuration.

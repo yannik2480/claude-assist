@@ -24,7 +24,7 @@ RUN case "$(dpkg --print-architecture)" in \
     && rm -rf /tmp/package \
     && claude --version
 
-RUN pip install --no-cache-dir "ha-mcp==${HA_MCP_VERSION}" "aiohttp>=3.11,<4" \
+RUN pip install --no-cache-dir "ha-mcp==${HA_MCP_VERSION}" "aiohttp>=3.11,<4" "pyyaml>=6,<7" \
     && command -v ha-mcp
 
 ENV PYTHONUNBUFFERED=1 \
@@ -33,6 +33,17 @@ ENV PYTHONUNBUFFERED=1 \
     HA_MCP_DISABLE_UPDATE_CHECK=1 \
     IS_SANDBOX=1
 
-COPY server.py policy.py policy_hook.py gate.py /app/
+COPY server.py policy.py policy_hook.py gate.py runtime.py /app/
 
-CMD ["python", "/app/server.py"]
+# Standalone use (Docker/Compose): settings and state live in /data,
+# the integration connects to port 8099. As an add-on the Supervisor
+# mounts /data itself and keeps the port on its internal network.
+EXPOSE 8099
+VOLUME ["/data"]
+HEALTHCHECK --interval=60s --timeout=5s --start-period=60s --retries=3 \
+    CMD python -c "import socket; socket.create_connection(('127.0.0.1', 8099), 3)" || exit 1
+
+# No arguments: run the service. `check`: test the settings and exit.
+# Anything else runs as a command, e.g. `claude setup-token`.
+ENTRYPOINT ["python", "/app/server.py"]
+CMD []

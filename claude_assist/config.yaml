@@ -35,6 +35,10 @@ schema:
     - name: match(^[a-z0-9_-]{1,40}$)
       url: url
       token: password?
+      username: str?
+      password: password?
+      header_name: str?
+      header_value: password?
       min_level: list(read|control|edit|admin)?
   confirm_changes: bool
   confirm_tools:

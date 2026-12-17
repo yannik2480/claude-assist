@@ -48,7 +48,8 @@ Assist dialog ──► Claude Assist integration ──► Claude Assist add-on
 
 ## Requirements
 
-- Home Assistant OS or Supervised (add-ons are required), on `amd64` or `aarch64`
+- Home Assistant OS or Supervised for the add-on, or any Home Assistant plus Docker for the
+  [standalone container](#standalone-with-docker-without-the-supervisor); `amd64` or `aarch64`
 - Home Assistant 2026.6 or newer
 - A Claude Pro or Max subscription and a computer with
   [Claude Code](https://code.claude.com/docs/en/overview) installed, to create a token once
@@ -78,6 +79,25 @@ Assist dialog ──► Claude Assist integration ──► Claude Assist add-on
 
 Open Assist (the chat bubble at the top right, or press `a`) and start talking.
 
+## Standalone with Docker (without the Supervisor)
+
+Running Home Assistant as a plain container (no add-ons)? Run Claude Assist as
+a second container next to it: same image, same features. Without a
+`SUPERVISOR_TOKEN` it switches to standalone mode.
+
+| | Add-on | Standalone |
+|---|---|---|
+| Settings | Add-on configuration | `data/config.yaml` (written with explanations on first start) + `.env` |
+| Home Assistant access | Supervisor | `HA_URL` + long-lived access token of an administrator |
+| Integration setup | discovered automatically | added manually (host, port 8099, key from the log) |
+| Claude token | `claude setup-token` on a computer | `claude setup-token` on a computer, or `docker compose run --rm -it claude-assist claude setup-token` on the Docker host |
+| Check the setup | add-on log | `docker compose run --rm claude-assist check` |
+| Updates | add-on update | `docker compose pull && docker compose up -d` |
+
+The image is built by GitHub Actions for amd64 and arm64
+(`ghcr.io/<owner>/claude-assist`). Step-by-step guide, option reference and
+troubleshooting: **[standalone/README.md](standalone/README.md)**.
+
 ## Configuration
 
 | Option | Default | Description |
@@ -86,7 +106,7 @@ Open Assist (the chat bubble at the top right, or press `a`) and start talking.
 | Model | `sonnet` | `sonnet`, `opus` (more thorough, slower) or `haiku` (faster). |
 | Timeout | `240` | Seconds Claude may take for one answer (30–600). |
 | Extra instructions | – | Added to Claude's system prompt, e.g. house rules or naming conventions. |
-| Additional MCP servers | – | `name`, `url`, optional `token` (sent as Bearer) and `min_level`. |
+| Additional MCP servers | – | More MCP servers over HTTP (e.g. Trilium): `name`, `url`, `min_level` and the sign-in the server expects: `token` (Bearer), `username` + `password` (Basic) or `header_name` + `header_value` (e.g. `X-API-Key`). Details in [DOCS.md](claude_assist/DOCS.md#additional-mcp-servers). |
 | Confirm changes in the chat | on | Technical two-step confirmation for configuration changes. |
 | Tools that need confirmation | – | Empty = default list. Tool names, `*` as wildcard. |
 | Phone approval via | – | `notify.mobile_app_…` services. Empty = off. |

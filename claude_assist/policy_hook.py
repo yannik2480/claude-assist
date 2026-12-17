@@ -84,7 +84,7 @@ def main() -> int:
     # 3. Approval on the phone.
     approval = policy.get("approval") or {}
     if approval.get("required") and matches(approval.get("patterns") or [], name, actions):
-        token = os.environ.get("SUPERVISOR_TOKEN")
+        token = os.environ.get("CLAUDE_ASSIST_HA_TOKEN") or os.environ.get("SUPERVISOR_TOKEN")
         if not token:
             return block("Nicht erlaubt: Die Freigabe per Handy ist nicht verfügbar (kein Zugang zu Home Assistant).")
         source = approval.get("source") or "Claude Assist"

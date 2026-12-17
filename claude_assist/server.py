@@ -9,6 +9,7 @@ integration in Home Assistant calls for every Assist message.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -32,6 +33,7 @@ from gate import (
     pending_path,
     take_pending,
 )
+import runtime
 from policy import (
     LEVELS,
     allowed_tools,
@@ -40,12 +42,11 @@ from policy import (
     normalize_level,
 )
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 PORT = 8099
 SERVICE = "claude_assist"
 
-DATA = Path(os.environ.get("CLAUDE_ASSIST_DATA", "/data"))
-OPTIONS_FILE = DATA / "options.json"
+DATA = runtime.DATA
 KEY_FILE = DATA / "api_key"
 SESSIONS_FILE = DATA / "sessions.json"
 MCP_FILE = DATA / "mcp.json"
@@ -91,7 +92,7 @@ _LOGGER = logging.getLogger("claude_assist")
 
 AUTH_MESSAGE = (
     "Claude Code ist nicht angemeldet. Erzeuge mit 'claude setup-token' einen neuen "
-    "Token und trage ihn in der Konfiguration des Add-ons 'Claude Assist' ein. "
+    f"Token und trage ihn {runtime.where()} von Claude Assist ein. "
     "Achte darauf, den ganzen Token zu kopieren."
 )
 
@@ -106,13 +107,13 @@ class ClaudeError(Exception):
 
 
 def load_options() -> dict[str, Any]:
-    try:
-        return json.loads(OPTIONS_FILE.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
+    return runtime.load_options()
 
 
 def load_or_create_key() -> str:
+    fixed = os.environ.get("CLAUDE_ASSIST_API_KEY", "").strip()
+    if fixed:
+        return fixed
     if KEY_FILE.exists():
         key = KEY_FILE.read_text(encoding="utf-8").strip()
         if key:
@@ -126,13 +127,75 @@ def load_or_create_key() -> str:
 _SERVER_NAME = re.compile(r"^[a-z0-9_-]{1,40}$")
 
 
-def extra_mcp_servers(options: dict[str, Any]) -> list[dict[str, str]]:
-    """Valid additional MCP servers from the add-on options.
+_HEADER_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}$")
 
-    Each entry: name, url, optional token (sent as "Authorization: Bearer"),
-    min_level (lowest permission level that may use it, default "admin").
+
+def server_headers(raw: dict[str, Any], name: str) -> tuple[dict[str, str], str]:
+    """HTTP headers for one additional MCP server, and a short label of the auth used.
+
+    Ways to authenticate (combinable; a later one wins for the same header):
+      token                    -> Authorization: Bearer <token>
+      username + password      -> Authorization: Basic base64(username:password)
+      header_name + header_value  one custom header, e.g. X-API-Key
+      headers                  mapping of any headers (YAML/standalone)
     """
-    servers: list[dict[str, str]] = []
+    headers: dict[str, str] = {}
+    used: dict[str, str] = {}
+
+    def put(key: str, value: Any, label: str) -> None:
+        key = str(key).strip()
+        value = "" if value is None else str(value).strip()
+        if not _HEADER_NAME.match(key):
+            _LOGGER.warning("MCP-Server '%s': ungültiger Header-Name '%s' wird ignoriert", name, key)
+            return
+        if not value or "\n" in value or "\r" in value:
+            _LOGGER.warning("MCP-Server '%s': Header '%s' ist leer oder ungültig und wird ignoriert", name, key)
+            return
+        for existing in list(headers):
+            if existing.lower() == key.lower():
+                _LOGGER.warning("MCP-Server '%s': Header '%s' mehrfach angegeben, %s gilt", name, key, label)
+                del headers[existing]
+        headers[key] = value
+        used[key.lower()] = label
+
+    token = normalize_token(raw.get("token"))
+    if token:
+        put("Authorization", f"Bearer {token}", "Token")
+    user, password = raw.get("username"), raw.get("password")
+    if user or password:
+        if user and password:
+            basic = base64.b64encode(f"{user}:{password}".encode()).decode()
+            put("Authorization", f"Basic {basic}", "Basic")
+        else:
+            _LOGGER.warning("MCP-Server '%s': für Basic Auth sind username und password nötig", name)
+    if raw.get("header_name") or raw.get("header_value"):
+        if raw.get("header_name") and raw.get("header_value"):
+            put(raw["header_name"], raw["header_value"], f"Header {str(raw['header_name']).strip()}")
+        else:
+            _LOGGER.warning("MCP-Server '%s': header_name und header_value gehören zusammen", name)
+    extra = raw.get("headers")
+    if isinstance(extra, dict):
+        for key, value in extra.items():
+            put(key, value, f"Header {key}")
+    elif isinstance(extra, list):  # ["Name: Wert", ...]
+        for item in extra:
+            key, sep, value = str(item).partition(":")
+            if sep:
+                put(key, value.strip(), f"Header {key.strip()}")
+            else:
+                _LOGGER.warning("MCP-Server '%s': Header '%s' braucht die Form 'Name: Wert'", name, item)
+    elif extra:
+        _LOGGER.warning("MCP-Server '%s': headers muss 'Name: Wert'-Paare enthalten", name)
+    return headers, ", ".join(dict.fromkeys(used.values())) or "ohne Anmeldung"
+
+
+def extra_mcp_servers(options: dict[str, Any]) -> list[dict[str, Any]]:
+    """Valid additional MCP servers from the options.
+
+    Each entry: name, url, authentication (see server_headers) and min_level
+    (lowest permission level that may use it, default "admin").
+    """
+    servers: list[dict[str, Any]] = []
     seen: set[str] = {"home-assistant"}
     for raw in options.get("extra_mcp_servers") or []:
         if not isinstance(raw, dict):
@@ -144,11 +207,13 @@ def extra_mcp_servers(options: dict[str, Any]) -> list[dict[str, str]]:
             continue
         seen.add(name)
         min_level = str(raw.get("min_level") or "admin")
+        headers, auth = server_headers(raw, name)
         servers.append(
             {
                 "name": name,
                 "url": url,
-                "token": normalize_token(raw.get("token")),
+                "headers": headers,
+                "auth": auth,
                 "min_level": min_level if min_level in LEVELS and min_level != "none" else "admin",
             }
         )
@@ -167,8 +232,8 @@ def write_mcp_config(url: str, extra: list[dict[str, str]] | None = None) -> Non
     servers: dict[str, Any] = {"home-assistant": {"type": "http", "url": url}}
     for server in extra or []:
         entry: dict[str, Any] = {"type": "http", "url": server["url"]}
-        if server["token"]:
-            entry["headers"] = {"Authorization": f"Bearer {server['token']}"}
+        if server["headers"]:
+            entry["headers"] = server["headers"]
         servers[server["name"]] = entry
     config = {"mcpServers": servers}
     MCP_FILE.write_text(json.dumps(config, indent=2), encoding="utf-8")
@@ -231,8 +296,8 @@ class HaMcpServer:
         while not self._stopping:
             env = os.environ.copy()
             env.update(
-                HOMEASSISTANT_URL="http://supervisor/core",
-                HOMEASSISTANT_TOKEN=os.environ.get("SUPERVISOR_TOKEN", ""),
+                HOMEASSISTANT_URL=runtime.ha_url(),
+                HOMEASSISTANT_TOKEN=runtime.ha_token(),
                 MCP_HOST="127.0.0.1",
                 MCP_PORT=str(HA_MCP_PORT),
                 MCP_SECRET_PATH=self.path,
@@ -486,7 +551,7 @@ class ClaudeRunner:
             await proc.wait()
             raise ClaudeError(
                 f"Claude hat nicht innerhalb von {self.timeout} Sekunden geantwortet. "
-                "Versuche es noch einmal oder erhöhe das Zeitlimit in der Add-on-Konfiguration."
+                "Versuche es noch einmal oder erhöhe das Zeitlimit " + runtime.where() + "."
             ) from None
         return proc.returncode or 0, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
@@ -552,7 +617,7 @@ class ClaudeRunner:
         async with self._semaphore:
             if self._ha_mcp is not None and not await self._ha_mcp.wait_ready():
                 raise ClaudeError(
-                    "Die Home-Assistant-Werkzeuge von Claude starten nicht. Details stehen im Log des Add-ons."
+                    "Die Home-Assistant-Werkzeuge von Claude starten nicht. Details stehen " + runtime.log_hint() + "."
                 )
             started = time.monotonic()
             code, out, err = await self._exec(
@@ -583,7 +648,7 @@ class ClaudeRunner:
                 raise ClaudeError(
                     AUTH_MESSAGE
                 )
-            raise ClaudeError("Claude Code ist mit einem Fehler beendet worden. Details stehen im Log des Add-ons.")
+            raise ClaudeError("Claude Code ist mit einem Fehler beendet worden. Details stehen " + runtime.log_hint() + ".")
 
         answer = str(result.get("result") or "").strip()
         new_session = result.get("session_id")
@@ -596,7 +661,7 @@ class ClaudeRunner:
             if result.get("subtype") == "error_max_turns":
                 answer = answer or "Die Aufgabe war zu umfangreich und wurde abgebrochen. Teile sie bitte in kleinere Schritte."
             elif not answer:
-                raise ClaudeError("Claude konnte die Anfrage nicht abschließen. Details stehen im Log des Add-ons.")
+                raise ClaudeError("Claude konnte die Anfrage nicht abschließen. Details stehen " + runtime.log_hint() + ".")
         if not answer:
             answer = "Erledigt."
         return answer, new_session
@@ -702,7 +767,7 @@ async def handle_conversation(request: web.Request) -> web.Response:
 async def announce_discovery(app: web.Application) -> None:
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:
-        _LOGGER.info("Kein SUPERVISOR_TOKEN: automatische Erkennung übersprungen")
+        _LOGGER.info("Standalone: keine automatische Erkennung, Integration bitte manuell hinzufügen")
         return
     payload = {
         "service": SERVICE,
@@ -727,6 +792,89 @@ async def announce_discovery(app: web.Application) -> None:
         _LOGGER.warning("Automatische Erkennung fehlgeschlagen: %s", err)
 
 
+async def check_home_assistant() -> tuple[bool, str]:
+    """Is Home Assistant reachable with the token? (ok, message)"""
+    url, token = runtime.ha_url(), runtime.ha_token()
+    if not token:
+        return False, (
+            "HA_TOKEN fehlt → in Home Assistant unter Profil → Sicherheit ein langlebiges "
+            "Zugriffstoken (Admin-Benutzer) anlegen und in .env als HA_TOKEN eintragen"
+        )
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=10)) as session:
+            async with session.get(f"{url}/api/", headers={"Authorization": f"Bearer {token}"}) as resp:
+                if resp.status == 200:
+                    return True, f"Home Assistant erreichbar ({url})"
+                if resp.status == 401:
+                    return False, f"Home Assistant ({url}) lehnt HA_TOKEN ab → Token neu anlegen, Admin-Benutzer nehmen"
+                return False, f"Home Assistant ({url}) antwortet mit HTTP {resp.status} → HA_URL prüfen"
+    except Exception as err:  # noqa: BLE001
+        return False, (
+            f"Home Assistant unter {url} nicht erreichbar ({type(err).__name__}) → HA_URL prüfen "
+            "(Host-Netz: http://host.docker.internal:8123, gemeinsames Netz: http://homeassistant:8123)"
+        )
+
+
+def token_status(options: dict[str, Any]) -> tuple[bool, str]:
+    token = normalize_token(options.get("claude_code_oauth_token"))
+    if not token:
+        return False, (
+            "Claude-Token fehlt → 'docker compose run --rm -it claude-assist claude setup-token' "
+            "ausführen und den Token als CLAUDE_CODE_OAUTH_TOKEN in .env eintragen"
+            if runtime.STANDALONE
+            else "Claude-Token fehlt → mit 'claude setup-token' erzeugen und in der Add-on-Konfiguration eintragen"
+        )
+    if not token.startswith("sk-ant-"):
+        return False, "Claude-Token sieht falsch aus (sollte mit 'sk-ant-' beginnen) → ganz kopieren"
+    return True, f"Claude-Token eingetragen ({len(token)} Zeichen)"
+
+
+def integration_hint(api_key: str) -> str:
+    host = os.environ.get("CLAUDE_ASSIST_HOST") or socket.gethostname()
+    return f"Integration einrichten: Host {host} · Port {PORT} · Schlüssel {api_key}"
+
+
+async def collect_status(options: dict[str, Any]) -> list[tuple[bool | None, str]]:
+    """Checks for the start banner and the `check` command."""
+    rows: list[tuple[bool | None, str]] = []
+    if runtime.STANDALONE:
+        if runtime.ISSUES:
+            rows.append((False, f"Konfiguration {runtime.CONFIG_FILE}: {len(runtime.ISSUES)} Hinweis(e)"))
+            rows.extend((False, "  " + issue) for issue in runtime.ISSUES)
+        else:
+            rows.append((True, f"Konfiguration {runtime.CONFIG_FILE} in Ordnung"))
+        rows.append(await check_home_assistant())
+    rows.append(token_status(options))
+    extra = extra_mcp_servers(options)
+    if extra:
+        rows.append((None, "Zusätzliche MCP-Server: " + ", ".join(f"{x['name']} (ab {x['min_level']}, {x['auth']})" for x in extra)))
+    gate = gate_settings(options)
+    rows.append(
+        (
+            None,
+            "Bestätigung im Chat: "
+            + ("an" if gate["confirm_enabled"] else "aus")
+            + " · Freigabe per Handy: "
+            + (
+                f"{gate['approval_scope']} an {', '.join(gate['approval_notify'])}"
+                if gate["approval_notify"] and gate["approval_scope"] != "never"
+                else "aus"
+            ),
+        )
+    )
+    return rows
+
+
+def format_banner(title: str, rows: list[tuple[bool | None, str]], footer: str = "") -> str:
+    mark = {True: "✔", False: "✘", None: "•"}
+    lines = [f"── {title} " + "─" * max(4, 60 - len(title))]
+    lines += [f"{mark[ok]} {text}" for ok, text in rows]
+    if footer:
+        lines.append(footer)
+    lines.append("─" * 64)
+    return "\n".join(lines)
+
+
 async def claude_version() -> str:
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -740,26 +888,14 @@ async def claude_version() -> str:
 
 async def on_startup(app: web.Application) -> None:
     app["claude_version"] = await claude_version()
-    _LOGGER.info("Claude Assist %s gestartet, Claude Code %s", VERSION, app["claude_version"])
-    token = normalize_token(app["options"].get("claude_code_oauth_token"))
-    if not token:
-        _LOGGER.warning(
-            "Kein Claude-Code-Token eingetragen. Führe 'claude setup-token' aus und trage "
-            "den Token in der Konfiguration dieses Add-ons ein."
-        )
-    elif not token.startswith("sk-ant-"):
-        _LOGGER.warning(
-            "Der eingetragene Token sieht nicht wie ein Token aus 'claude setup-token' aus "
-            "(er sollte mit 'sk-ant-' beginnen)."
-        )
-    else:
-        _LOGGER.info("Claude-Code-Token eingetragen (%s Zeichen)", len(token))
-    _LOGGER.info(
-        "Manuelle Einrichtung der Integration: Host %s, Port %s, Schlüssel %s",
-        socket.gethostname(),
-        PORT,
-        app["api_key"],
-    )
+    rows = await collect_status(app["options"])
+    rows.insert(0, (None, f"Claude Code {app['claude_version'].splitlines()[0]}"))
+    title = f"Claude Assist {VERSION} ({'Standalone' if runtime.STANDALONE else 'Add-on'})"
+    footer = integration_hint(app["api_key"])
+    if runtime.STANDALONE:
+        footer += "\n  Prüfen ohne Start: docker compose run --rm claude-assist check"
+    for line in format_banner(title, rows, footer).splitlines():
+        _LOGGER.info(line)
     app["ha_mcp"].start()
     asyncio.get_running_loop().create_task(announce_discovery(app))
 
@@ -769,20 +905,12 @@ async def on_cleanup(app: web.Application) -> None:
 
 
 def create_app() -> web.Application:
+    runtime.export_for_children()
     for path in (WORKSPACE, HOME):
         path.mkdir(parents=True, exist_ok=True)
     options = load_options()
     gate = gate_settings(options)
     write_hook_settings(gate["approval_timeout"] + 30)
-    _LOGGER.info(
-        "Bestätigung im Chat: %s; Freigabe per Handy: %s",
-        "an" if gate["confirm_enabled"] else "aus",
-        (
-            f"{gate['approval_scope']} an {', '.join(gate['approval_notify'])}"
-            if gate["approval_notify"] and gate["approval_scope"] != "never"
-            else "aus"
-        ),
-    )
     for stale in POLICY_DIR.glob("*.json") if POLICY_DIR.exists() else ():
         stale.unlink(missing_ok=True)
     ha_mcp = HaMcpServer()
@@ -794,7 +922,7 @@ def create_app() -> web.Application:
             server["name"],
             server["url"],
             server["min_level"],
-            ", mit Token" if server["token"] else "",
+            f", {server['auth']}",
         )
 
     app = web.Application(middlewares=[auth_middleware], client_max_size=1024 * 1024)
@@ -812,10 +940,45 @@ def create_app() -> web.Application:
     return app
 
 
+async def run_check() -> int:
+    """`check`: validate settings, Home Assistant access and the Claude token, then exit."""
+    runtime.export_for_children()
+    HOME.mkdir(parents=True, exist_ok=True)
+    options = load_options()
+    rows = await collect_status(options)
+    token_ok = token_status(options)[0]
+    if token_ok:
+        env = ClaudeRunner(options)._env()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *CLAUDE_CMD, "-p", "Antworte nur mit: OK", "--max-turns", "1",
+                env=env, cwd=str(HOME), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            )
+            out, _ = await asyncio.wait_for(proc.communicate(), 90)
+            text = out.decode(errors="replace").strip()
+            if proc.returncode == 0:
+                rows.append((True, "Claude antwortet (Anmeldung funktioniert)"))
+            else:
+                rows.append((False, f"Claude-Anmeldung fehlgeschlagen: {text[:200]}"))
+        except Exception as err:  # noqa: BLE001
+            rows.append((False, f"Claude-Test fehlgeschlagen: {err}"))
+    print(format_banner(f"Claude Assist {VERSION}: Prüfung", rows, integration_hint(load_or_create_key())))
+    bad = [text for ok, text in rows if ok is False]
+    print("Alles in Ordnung." if not bad else f"{len(bad)} Punkt(e) offen, siehe ✘.")
+    return 1 if bad else 0
+
+
 def main() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S"
     )
+    args = sys.argv[1:]
+    if args and args[0] == "check":
+        logging.getLogger().setLevel(logging.ERROR)
+        sys.exit(asyncio.run(run_check()))
+    if args and args[0] not in ("serve",):
+        # Run any other command in the container, e.g. `claude setup-token`.
+        os.execvp(args[0], args)
     web.run_app(create_app(), host="0.0.0.0", port=PORT, print=None)
 
 

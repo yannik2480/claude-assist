@@ -17,9 +17,11 @@ configuration:
     name: Zusätzliche MCP-Server
     description: >-
       Weitere MCP-Server über HTTP, zum Beispiel Trilium. Je Eintrag: name
-      (klein, ohne Leerzeichen), url, optional token (wird als
-      "Authorization: Bearer" gesendet) und min_level (ab welcher Berechtigung
-      der Server genutzt werden darf, Standard admin = nur Vollzugriff).
+      (klein, ohne Leerzeichen), url, min_level (ab welcher Berechtigung der
+      Server genutzt werden darf, Standard admin = nur Vollzugriff) und
+      optional die Anmeldung: token (wird als "Authorization: Bearer"
+      gesendet), username + password (Basic Auth) oder header_name +
+      header_value (ein eigener Header wie X-API-Key). Siehe Dokumentation.
   confirm_changes:
     name: Änderungen im Chat bestätigen
     description: >-
