@@ -1,7 +1,10 @@
 # Builds the standalone container image (amd64 + arm64) and pushes it to the
 # GitHub Container Registry as ghcr.io/<owner>/claude-assist.
-# Tags: latest (main), the add-on version from claude_assist/config.yaml,
-# and sha-<commit>. Pull requests are built but not pushed.
+# Tags: latest (main), sha-<commit>, and the add-on version from
+# claude_assist/config.yaml (only the first build of each version, so a
+# version tag never changes afterwards). Pull requests are built, not pushed.
+# After the very first push, make the package public once: GitHub → profile
+# → Packages → claude-assist → Package settings → Change visibility.
 name: Docker image
 
 on:
@@ -42,6 +45,22 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Is this version new?
+        # The version tag is pushed only once per version, so it always points
+        # to the image that was released as that version. Later pushes to main
+        # without a version change only move `latest` and add a sha tag.
+        id: newversion
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/claude-assist:${{ steps.version.outputs.version }}"
+          if [ "${{ github.event_name }}" != "pull_request" ] && [ "${{ github.ref }}" = "refs/heads/${{ github.event.repository.default_branch }}" ] \
+             && ! docker buildx imagetools inspect "$image" >/dev/null 2>&1; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+            echo "New version, tagging $image"
+          else
+            echo "push=false" >> "$GITHUB_OUTPUT"
+            echo "Version tag not pushed ($image exists, or not the default branch)"
+          fi
+
       - name: Image metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -49,7 +68,7 @@ jobs:
           images: ghcr.io/${{ github.repository_owner }}/claude-assist
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
-            type=raw,value=${{ steps.version.outputs.version }},enable={{is_default_branch}}
+            type=raw,value=${{ steps.version.outputs.version }},enable=${{ steps.newversion.outputs.push }}
             type=sha
             type=ref,event=pr
           labels: |

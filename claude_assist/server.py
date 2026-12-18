@@ -162,6 +162,8 @@ def server_headers(raw: dict[str, Any], name: str) -> tuple[dict[str, str], str]
     if token:
         put("Authorization", f"Bearer {token}", "Token")
     user, password = raw.get("username"), raw.get("password")
+    user = "" if user is None else str(user)
+    password = "" if password is None else str(password)
     if user or password:
         if user and password:
             basic = base64.b64encode(f"{user}:{password}".encode()).decode()
@@ -269,10 +271,11 @@ def write_hook_settings(hook_timeout: int = 15) -> None:
     HOOK_SETTINGS_FILE.write_text(json.dumps(settings, indent=2), encoding="utf-8")
 
 
-def normalize_token(raw: str | None) -> str:
+def normalize_token(raw: Any) -> str:
     """Remove every space and line break: a token copied from a terminal is
-    often wrapped across several lines."""
-    return "".join((raw or "").split())
+    often wrapped across several lines. Non-text values (a numeric token in
+    YAML) are converted to text first."""
+    return "".join(("" if raw is None else str(raw)).split())
 
 
 class HaMcpServer:
@@ -470,9 +473,14 @@ _NO_SESSION_PATTERN = re.compile(r"no conversation found|session.*not found", re
 
 
 class ClaudeRunner:
-    def __init__(self, options: dict[str, Any], ha_mcp: "HaMcpServer | None" = None) -> None:
+    def __init__(
+        self,
+        options: dict[str, Any],
+        ha_mcp: "HaMcpServer | None" = None,
+        extra: list[dict[str, Any]] | None = None,
+    ) -> None:
         self._options = options
-        self._extra_servers = extra_mcp_servers(options)
+        self._extra_servers = extra if extra is not None else extra_mcp_servers(options)
         self.gate = gate_settings(options)
         self._ha_mcp = ha_mcp
         self._semaphore = asyncio.Semaphore(MAX_PARALLEL_RUNS)
@@ -834,18 +842,27 @@ def integration_hint(api_key: str) -> str:
     return f"Integration einrichten: Host {host} · Port {PORT} · Schlüssel {api_key}"
 
 
-async def collect_status(options: dict[str, Any]) -> list[tuple[bool | None, str]]:
+async def collect_status(
+    options: dict[str, Any], extra: list[dict[str, Any]] | None = None
+) -> list[tuple[bool | None, str]]:
     """Checks for the start banner and the `check` command."""
     rows: list[tuple[bool | None, str]] = []
     if runtime.STANDALONE:
         if runtime.ISSUES:
-            rows.append((False, f"Konfiguration {runtime.CONFIG_FILE}: {len(runtime.ISSUES)} Hinweis(e)"))
+            rows.append((False, f"Konfiguration {runtime.SOURCE}: {len(runtime.ISSUES)} Hinweis(e)"))
             rows.extend((False, "  " + issue) for issue in runtime.ISSUES)
         else:
-            rows.append((True, f"Konfiguration {runtime.CONFIG_FILE} in Ordnung"))
+            rows.append(
+                (
+                    True,
+                    f"Konfiguration {runtime.SOURCE} in Ordnung"
+                    + (" (vom Add-on übernommen, .env gilt zusätzlich)" if runtime.SOURCE == runtime.OPTIONS_FILE else ""),
+                )
+            )
         rows.append(await check_home_assistant())
     rows.append(token_status(options))
-    extra = extra_mcp_servers(options)
+    if extra is None:
+        extra = extra_mcp_servers(options)
     if extra:
         rows.append((None, "Zusätzliche MCP-Server: " + ", ".join(f"{x['name']} (ab {x['min_level']}, {x['auth']})" for x in extra)))
     gate = gate_settings(options)
@@ -888,7 +905,7 @@ async def claude_version() -> str:
 
 async def on_startup(app: web.Application) -> None:
     app["claude_version"] = await claude_version()
-    rows = await collect_status(app["options"])
+    rows = await collect_status(app["options"], app["extra_servers"])
     rows.insert(0, (None, f"Claude Code {app['claude_version'].splitlines()[0]}"))
     title = f"Claude Assist {VERSION} ({'Standalone' if runtime.STANDALONE else 'Add-on'})"
     footer = integration_hint(app["api_key"])
@@ -931,7 +948,8 @@ def create_app() -> web.Application:
     app["sessions"] = SessionStore(SESSIONS_FILE)
     app["locks"] = {}
     app["ha_mcp"] = ha_mcp
-    app["runner"] = ClaudeRunner(options, ha_mcp)
+    app["extra_servers"] = extra
+    app["runner"] = ClaudeRunner(options, ha_mcp, extra)
     app["claude_version"] = "unbekannt"
     app.router.add_get("/health", handle_health)
     app.router.add_post("/conversation", handle_conversation)
@@ -945,10 +963,11 @@ async def run_check() -> int:
     runtime.export_for_children()
     HOME.mkdir(parents=True, exist_ok=True)
     options = load_options()
-    rows = await collect_status(options)
+    extra = extra_mcp_servers(options)
+    rows = await collect_status(options, extra)
     token_ok = token_status(options)[0]
     if token_ok:
-        env = ClaudeRunner(options)._env()
+        env = ClaudeRunner(options, extra=extra)._env()
         try:
             proc = await asyncio.create_subprocess_exec(
                 *CLAUDE_CMD, "-p", "Antworte nur mit: OK", "--max-turns", "1",

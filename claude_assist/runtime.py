@@ -147,6 +147,8 @@ def _expand(value: Any) -> Any:
 
 # Problems found in the standalone configuration, for the start banner and `check`.
 ISSUES: list[str] = []
+# File the standalone settings came from (for the start banner and `check`).
+SOURCE: Path = CONFIG_FILE
 
 
 def _issue(message: str) -> None:
@@ -191,6 +193,21 @@ def _clean(options: dict[str, Any]) -> dict[str, Any]:
     for notify in out["approval_notify"]:
         if not str(notify).startswith("notify."):
             _issue(f"approval_notify '{notify}' sollte mit 'notify.' beginnen, z. B. notify.mobile_app_mein_handy")
+    # YAML reads 12345 or true as numbers/booleans; options are text, as from the Supervisor.
+    for key in ("model", "extra_instructions", "approval_scope"):
+        if out[key] is not None and not isinstance(out[key], str):
+            out[key] = str(out[key])
+    for key in ("confirm_tools", "approval_notify", "approval_actions"):
+        out[key] = [str(v) for v in out[key] if v is not None]
+    for server in out["extra_mcp_servers"]:
+        if isinstance(server, dict):
+            for key, value in list(server.items()):
+                if key == "headers" and isinstance(value, dict):
+                    server[key] = {str(k): "" if v is None else str(v) for k, v in value.items()}
+                elif key == "headers" and isinstance(value, list):
+                    server[key] = [str(v) for v in value]
+                elif value is not None and not isinstance(value, (str, dict, list)):
+                    server[key] = str(value)
     server_keys = ["name", "url", "token", "username", "password", "header_name", "header_value", "headers", "min_level"]
     for i, server in enumerate(out["extra_mcp_servers"], 1):
         if not isinstance(server, dict):
@@ -232,15 +249,35 @@ def write_template() -> bool:
 
 def load_options() -> dict[str, Any]:
     """Options for this run, from the add-on or from the standalone configuration."""
-    if not STANDALONE or OPTIONS_FILE.exists():
+    if not STANDALONE:
         try:
             return json.loads(OPTIONS_FILE.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return {}
+    global SOURCE
     options: dict[str, Any] = {}
     ISSUES.clear()
     _missing_env.clear()
-    write_template()
+    SOURCE = OPTIONS_FILE if OPTIONS_FILE.exists() and not CONFIG_FILE.exists() else CONFIG_FILE
+    if OPTIONS_FILE.exists() and CONFIG_FILE.exists():
+        _LOGGER.warning(
+            "%s (vom Add-on) wird ignoriert, die Einstellungen kommen aus %s", OPTIONS_FILE, CONFIG_FILE
+        )
+    elif OPTIONS_FILE.exists():
+        # Data copied over from the add-on: take its settings as the starting point,
+        # but still apply .env and the checks like for config.yaml.
+        try:
+            options = json.loads(OPTIONS_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as err:
+            raise SystemExit(f"{OPTIONS_FILE} ist nicht lesbar: {err}") from err
+        _LOGGER.warning(
+            "Einstellungen aus %s (vom Add-on übernommen). Für Änderungen %s anlegen "
+            "(Vorlage: standalone/config.example.yaml); dann wird options.json ignoriert.",
+            OPTIONS_FILE,
+            CONFIG_FILE,
+        )
+    else:
+        write_template()
     if CONFIG_FILE.exists():
         import yaml  # only needed standalone
 
@@ -254,7 +291,7 @@ def load_options() -> dict[str, Any]:
             raise SystemExit(f"{CONFIG_FILE} muss aus Zeilen 'option: wert' bestehen")
         options = _expand(loaded)
         _LOGGER.info("Konfiguration aus %s geladen", CONFIG_FILE)
-    else:
+    elif not OPTIONS_FILE.exists():
         _LOGGER.info("Keine %s gefunden, nutze Standardwerte und Umgebungsvariablen", CONFIG_FILE)
     for env, key in ENV_OPTIONS.items():
         if os.environ.get(env):

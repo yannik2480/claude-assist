@@ -18,6 +18,26 @@ Assist dialog ──► Claude Assist integration ──HTTP :8099──► clau
 - A Claude Pro or Max subscription
 - An administrator account in Home Assistant (for the access token)
 
+## The image
+
+GitHub Actions builds the image for `amd64` and `arm64` and publishes it as
+`ghcr.io/<owner>/claude-assist` with these tags:
+
+| Tag | Points to |
+|---|---|
+| `latest` | the newest build of `main` |
+| `<version>` (e.g. `0.3.0`) | the first build of that add-on version; it never changes afterwards |
+| `sha-<commit>` | one exact build |
+
+Pin a version tag in `docker-compose.yml` if you want updates only when you
+change it; `latest` follows `main`.
+
+> **For the repository owner:** GitHub creates a new container package as
+> **private**. After the first workflow run, open GitHub → your profile →
+> *Packages* → `claude-assist` → *Package settings* → *Change visibility* →
+> *Public*, once. Until then `docker compose pull` fails for everyone else with
+> "unauthorized".
+
 ## Setup in 6 steps
 
 **1. Get the files.** Copy this folder (`docker-compose.yml`,
@@ -186,12 +206,13 @@ is set in the **integration** in Home Assistant, exactly as with the add-on.
 | `lehnt HA_TOKEN ab` | Token wrong or deleted; create a new one with an administrator account |
 | `Home Assistant unter … nicht erreichbar` | `HA_URL` does not match the network variant (step 2) |
 | `Claude-Token fehlt` / `Claude-Anmeldung fehlgeschlagen` | Create a new token with `claude setup-token` and copy it completely |
+| `Einstellungen aus /data/options.json (vom Add-on übernommen)` | `data/` was copied from the add-on. It works; to change settings create `data/config.yaml` (then `options.json` is ignored) |
 | `Unbekannte Option '…'` | Typo in `config.yaml`; the message suggests the right name |
 | `Umgebungsvariable … ist nicht gesetzt` | `config.yaml` uses `${NAME}` but `.env` has no `NAME=` |
 | MCP server tools missing or `401` from an extra server | Check the sign-in fields and the secret in `.env`; `check` shows which method is used |
 | `config.yaml ist kein gültiges YAML` | Usually indentation or tabs; indent with spaces |
 | Integration: cannot connect | Host/port from the log; with `network_mode: host` the port must be published on `127.0.0.1:8099` |
-| `docker compose pull`: unauthorized | The image package is private on GitHub: make it public (GitHub → Packages → claude-assist → Package settings) or `docker login ghcr.io` |
+| `docker compose pull`: unauthorized | The image package is still private on GitHub (see [The image](#the-image)): the owner makes it public once, or you `docker login ghcr.io` |
 
 ## Security
 
