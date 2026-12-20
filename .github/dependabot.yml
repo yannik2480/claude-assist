@@ -21,3 +21,13 @@ updates:
     # on every build, so only propose a change when a version falls outside
     # them (or for exact pins like ha-mcp).
     versioning-strategy: increase-if-necessary
+
+  # Claude Code (claude_assist/claude-code/package.json only pins the version;
+  # the Dockerfile downloads the matching binary). It is released almost
+  # daily, so a version must be out for a week before it is proposed.
+  - package-ecosystem: npm
+    directory: /claude_assist/claude-code
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

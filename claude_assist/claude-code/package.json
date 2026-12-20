@@ -1,0 +1,8 @@
+{
+  "name": "claude-assist-claude-code-version",
+  "private": true,
+  "description": "Pins the Claude Code version for the Dockerfile, which downloads the matching Linux binary from npm. Nothing is installed with npm; the file exists so Dependabot can propose updates.",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.352"
+  }
+}

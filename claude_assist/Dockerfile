@@ -3,7 +3,9 @@
 # Claude Code wird als offizielles glibc-Binary aus der npm-Registry geladen.
 FROM python:3.14-slim-trixie
 
-ARG CLAUDE_CODE_VERSION=2.1.352
+# Claude Code version: from claude-code/package.json (updated by Dependabot).
+# --build-arg CLAUDE_CODE_VERSION=… overrides it for a test build.
+ARG CLAUDE_CODE_VERSION=""
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -11,22 +13,25 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl ripgrep \
     && rm -rf /var/lib/apt/lists/*
 
-# Claude Code: festes Binary (Updates kommen über eine neue Add-on-Version).
-RUN case "$(dpkg --print-architecture)" in \
-        amd64) pkg="linux-x64" ;; \
-        arm64) pkg="linux-arm64" ;; \
-        *) echo "Nicht unterstützte Architektur: $(dpkg --print-architecture)" >&2; exit 1 ;; \
-    esac \
-    && curl -fsSL "https://registry.npmjs.org/@anthropic-ai/claude-code-${pkg}/-/claude-code-${pkg}-${CLAUDE_CODE_VERSION}.tgz" \
-        | tar -xz -C /tmp package/claude \
-    && install -m 0755 /tmp/package/claude /usr/local/bin/claude \
-    && rm -rf /tmp/package \
-    && claude --version
-
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt \
     && rm /tmp/requirements.txt \
     && command -v ha-mcp
+
+# Claude Code: festes Binary (Updates kommen über eine neue Add-on-Version).
+# After the Python packages, so a Claude Code update keeps their layer cached.
+COPY claude-code/package.json /tmp/claude-code.json
+RUN version="${CLAUDE_CODE_VERSION:-$(python -c 'import json; print(json.load(open("/tmp/claude-code.json"))["dependencies"]["@anthropic-ai/claude-code"])')}" \
+    && case "$(dpkg --print-architecture)" in \
+        amd64) pkg="linux-x64" ;; \
+        arm64) pkg="linux-arm64" ;; \
+        *) echo "Nicht unterstützte Architektur: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://registry.npmjs.org/@anthropic-ai/claude-code-${pkg}/-/claude-code-${pkg}-${version}.tgz" \
+        | tar -xz -C /tmp package/claude \
+    && install -m 0755 /tmp/package/claude /usr/local/bin/claude \
+    && rm -rf /tmp/package /tmp/claude-code.json \
+    && claude --version
 
 ENV PYTHONUNBUFFERED=1 \
     DISABLE_AUTOUPDATER=1 \
