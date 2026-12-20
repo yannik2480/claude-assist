@@ -3,6 +3,8 @@
 # Tags: latest (main), sha-<commit>, and the add-on version from
 # claude_assist/config.yaml (only the first build of each version, so a
 # version tag never changes afterwards). Pull requests are built, not pushed.
+# Before the multi-platform build, an amd64 image is built and started once
+# (smoke test), so a broken update fails here instead of after the push.
 # After the very first push, make the package public once: GitHub → profile
 # → Packages → claude-assist → Package settings → Change visibility.
 name: Docker image
@@ -16,6 +18,7 @@ on:
   pull_request:
     paths:
       - "claude_assist/**"
+      - ".github/workflows/docker-image.yml"
   workflow_dispatch:
 
 permissions:
@@ -26,7 +29,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Read version
         id: version
@@ -34,12 +37,47 @@ jobs:
           version=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' claude_assist/config.yaml)
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build test image (amd64)
+        uses: docker/build-push-action@v7
+        with:
+          context: claude_assist
+          platforms: linux/amd64
+          load: true
+          tags: claude-assist:smoke
+          build-args: |
+            BUILD_VERSION=${{ steps.version.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test
+        # Without a Home Assistant: the tools must run, the Python modules must
+        # import, and the service must start and answer /health.
+        run: |
+          docker run --rm --entrypoint claude claude-assist:smoke --version
+          docker run --rm --entrypoint python claude-assist:smoke -c \
+            "import importlib.metadata as m; print('ha-mcp', m.version('ha-mcp'))"
+          docker run --rm --entrypoint python -w /app claude-assist:smoke -c \
+            "import server, gate, policy, policy_hook, runtime; print('modules ok')"
+          docker run -d --name smoke -p 8099:8099 \
+            -e HA_URL=http://127.0.0.1:9 -e HA_TOKEN=smoke \
+            -e CLAUDE_CODE_OAUTH_TOKEN=sk-ant-smoke -e CLAUDE_ASSIST_API_KEY=smoke \
+            claude-assist:smoke
+          ok=0
+          for _ in $(seq 1 60); do
+            if curl -fsS -H "Authorization: Bearer smoke" http://127.0.0.1:8099/health; then ok=1; break; fi
+            sleep 2
+          done
+          echo
+          docker logs smoke
+          docker rm -f smoke >/dev/null
+          [ "$ok" = 1 ] || { echo "Service did not answer /health"; exit 1; }
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -63,7 +101,7 @@ jobs:
 
       - name: Image metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository_owner }}/claude-assist
           tags: |
@@ -75,7 +113,7 @@ jobs:
             org.opencontainers.image.title=Claude Assist
             org.opencontainers.image.description=Claude Code as a Home Assistant Assist agent (standalone container)
 
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: claude_assist
           platforms: linux/amd64,linux/arm64
