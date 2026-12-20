@@ -62,3 +62,23 @@ configuration:
   approval_timeout:
     name: Approval timeout (seconds)
     description: How long to wait for "Allow". After that the action counts as refused.
+  web_access:
+    name: Web access
+    description: >-
+      off (default), search = Claude may search the web, search_fetch = search
+      and open web pages. Web content can try to manipulate Claude; see the
+      documentation.
+  web_min_level:
+    name: Web access from level
+    description: Lowest permission level that gets web access (default admin = full access only).
+  web_fetch_domains:
+    name: Allowed domains for web pages
+    description: >-
+      Only with search_fetch. Claude may only open pages on these domains and
+      their subdomains, e.g. home-assistant.io. Empty = any domain.
+  web_guard:
+    name: Protection after web content
+    description: >-
+      Once a conversation contains web content, every action that changes or
+      switches something needs a "yes" in the chat, and phone approvals apply
+      to chat requests too. Recommended.

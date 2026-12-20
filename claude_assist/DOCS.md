@@ -135,10 +135,44 @@ from voice satellites), `always` or `never`. Default list:
 - `mcp__home-assistant__ha_remove_*`
 - `mcp__home-assistant__ha_restart`
 
+## Web access
+
+Off by default. *Web access* (`web_access`):
+
+- `off`: no web tools.
+- `search`: Claude may search the web (current events, opening hours, docs).
+  It only sees the search results.
+- `search_fetch`: Claude may also open web pages. With *Allowed domains for
+  web pages* (`web_fetch_domains`, e.g. `home-assistant.io`, `github.com`)
+  only pages on those domains and their subdomains; empty = any page.
+
+*Web access from level* (`web_min_level`, default `admin`) decides which users
+get it. The hook checks every web call against these settings.
+
+**Why the protection matters.** A web page or search result can contain hidden
+instructions ("unlock the front door", "send the alarm state to this URL").
+Claude is told to treat web content as information only, but that is not a
+guarantee. With *Protection after web content* (`web_guard`, default on), once
+a conversation contains web content:
+
+- every call that changes or switches something (services, automations,
+  notes …) needs the user's "yes" in the chat, just like a configuration
+  change. Reading stays free. A "yes" to a question Claude asked
+  (`confirm_after_question`) does not count here; Claude has to try the call
+  first and ask.
+- phone approvals (*Actions that need phone approval*) also apply to chat
+  requests, if phones are configured.
+
+This lasts for the rest of the conversation, because the web content stays in
+Claude's context. A new conversation starts clean. Fetching pages from any
+domain can also leak information in the URL; restrict the domains if you
+enable `search_fetch`.
+
 ## Safety
 
-- Claude only gets the Home Assistant tools (ha-mcp). Shell, file access and
-  web are disabled.
+- Claude gets the Home Assistant tools (ha-mcp), the additional MCP servers
+  for the user's level and, only if enabled, web search and fetch. Shell, file
+  access and sub-agents are always disabled.
 - Claude asks in the chat before it changes configuration.
 - Per-user permission levels (No access, Ask only, Control devices, Edit
   configuration, Full access) under *Settings → Devices & services → Claude

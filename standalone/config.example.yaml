@@ -73,3 +73,15 @@ approval_scope: satellite
 approval_actions: []
 # Seconds to wait for "Allow" (15-300). No answer counts as denied.
 approval_timeout: 60
+
+# Web access: off, search (Claude may search the web) or search_fetch (search
+# and open web pages). Web content can try to manipulate Claude, see the docs.
+web_access: "off"
+# Lowest permission level with web access: read, control, edit, admin
+web_min_level: admin
+# Only with search_fetch: domains whose pages Claude may open (and their
+# subdomains). Empty = any. Example: [home-assistant.io, github.com]
+web_fetch_domains: []
+# After web content in a conversation, every action that changes or switches
+# something needs a "yes" in the chat; phone approvals apply to chat too.
+web_guard: true

@@ -30,6 +30,10 @@ options:
   approval_scope: satellite
   approval_actions: []
   approval_timeout: 60
+  web_access: "off"
+  web_min_level: admin
+  web_fetch_domains: []
+  web_guard: true
 schema:
   claude_code_oauth_token: password
   model: list(sonnet|opus|haiku)
@@ -59,3 +63,8 @@ schema:
   approval_actions:
     - str
   approval_timeout: int(15,300)
+  web_access: list(off|search|search_fetch)
+  web_min_level: list(read|control|edit|admin)
+  web_fetch_domains:
+    - str
+  web_guard: bool

@@ -72,3 +72,23 @@ configuration:
   approval_timeout:
     name: Wartezeit auf die Freigabe (Sekunden)
     description: So lange wird auf "Erlauben" gewartet. Danach gilt die Aktion als abgelehnt.
+  web_access:
+    name: Webzugriff
+    description: >-
+      off (Standard), search = Claude darf im Web suchen, search_fetch = suchen
+      und Webseiten abrufen. Webinhalte können versuchen, Claude zu
+      manipulieren; siehe Dokumentation.
+  web_min_level:
+    name: Webzugriff ab Berechtigung
+    description: Niedrigste Berechtigung mit Webzugriff (Standard admin = nur Vollzugriff).
+  web_fetch_domains:
+    name: Erlaubte Domains für Webseiten
+    description: >-
+      Nur bei search_fetch. Claude darf nur Seiten dieser Domains und ihrer
+      Subdomains abrufen, z. B. home-assistant.io. Leer = jede Domain.
+  web_guard:
+    name: Schutz nach Webinhalten
+    description: >-
+      Enthält eine Unterhaltung Webinhalte, braucht jede Aktion, die etwas
+      ändert oder schaltet, ein "Ja" im Chat, und die Freigabe per Handy gilt
+      auch für Chat-Anfragen. Empfohlen.

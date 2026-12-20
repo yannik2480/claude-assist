@@ -117,6 +117,10 @@ troubleshooting: **[standalone/README.md](standalone/README.md)**.
 | Phone approval for | `satellite` | `satellite`, `always` or `never`. |
 | Actions that need phone approval | – | Empty = default list. `lock.*`, `alarm_control_panel.alarm_disarm` or tool names. |
 | Approval timeout | `60` | Seconds to wait for "Allow" (15–300). |
+| Web access | `off` | `off`, `search` (web search) or `search_fetch` (search and open pages). See [DOCS.md](claude_assist/DOCS.md#web-access). |
+| Web access from level | `admin` | Lowest permission level with web access. |
+| Allowed domains for web pages | – | Only with `search_fetch`: domains Claude may open. Empty = any. |
+| Protection after web content | on | After web content, every change or switch needs a "yes"; phone approvals apply to chat too. |
 
 ## Who may use it: permission levels
 
@@ -157,8 +161,11 @@ conservative:
   directly. With *Confirm changes in the chat* on (default), the `PreToolUse` hook enforces this.
 - **Phone approval**: sensitive actions can require an "Allow" tap
   in the companion app, by default for voice satellites only.
-- **Home Assistant tools only.** Claude Code's shell, file, web and sub-agent
-  tools are disabled. It only gets the ha-mcp tools.
+- **Only the tools it needs.** Claude Code's shell, file and sub-agent tools
+  are always disabled. Claude gets the ha-mcp tools, the additional MCP servers
+  you configured for the user's level and, only if you turn it on, web search
+  (and fetching pages). After web content, every action that changes something
+  needs your "yes" (*Protection after web content*).
 - **Not exposed.** The add-on's API is reachable only on the internal
   Supervisor network and requires a key. ha-mcp listens on localhost only.
 

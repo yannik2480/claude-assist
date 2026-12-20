@@ -67,6 +67,24 @@ DEFAULT_CONFIRM_EXEMPT = [
     f"{HA}{tool}:{action}" for tool, actions in _READ_ACTIONS.items() for action in actions
 ]
 
+# Calls that only read. After web content in a conversation, everything else
+# needs a confirmation (web_guard). Calls matching confirm_exempt count too.
+READ_ONLY_TOOLS = [
+    HA + "ha_get_*",
+    HA + "ha_config_get_*",
+    HA + "ha_config_list_*",
+    HA + "ha_list_*",
+    HA + "ha_search*",
+    HA + "ha_eval_template",
+    HA + "ha_read_file",
+    "mcp__*__get_*",
+    "mcp__*__search*",
+    "mcp__*__list_*",
+    "mcp__*__read_*",
+]
+
+WEB_TOOLS = ("WebSearch", "WebFetch")
+
 DEFAULT_APPROVAL_ACTIONS = [
     "lock.*",
     "alarm_control_panel.*",
@@ -199,6 +217,26 @@ def exempt(patterns: list[str], tool_name: str, args: dict[str, Any]) -> bool:
     return any(fnmatch.fnmatchcase(key, p) for p in patterns if ":" in p)
 
 
+def read_only(tool_name: str, args: dict[str, Any], exempt_patterns: list[str]) -> bool:
+    return any(fnmatch.fnmatchcase(tool_name, p) for p in READ_ONLY_TOOLS) or exempt(
+        exempt_patterns, tool_name, args
+    )
+
+
+def domain_allowed(url: str, domains: list[str]) -> bool:
+    """True if the URL's host is one of the domains or below one. Empty list = any."""
+    if not domains:
+        return True
+    from urllib.parse import urlparse
+
+    host = (urlparse(url).hostname or "").lower().rstrip(".")
+    for domain in domains:
+        domain = domain.strip().lower().lstrip("*.").rstrip(".")
+        if domain and (host == domain or host.endswith("." + domain)):
+            return True
+    return False
+
+
 def describe(tool_name: str, args: dict[str, Any], actions: list[str]) -> str:
     """Short human description for the notification."""
     if actions:
@@ -231,7 +269,8 @@ def pending_path(directory: Path, conversation_id: str) -> Path:
 
 def load_pending(path: Path) -> dict[str, Any]:
     """State of a conversation: ``tools`` {name: blocked at}, ``asked`` (time
-    of the last answer that ended with a question, or 0)."""
+    of the last answer that ended with a question, or 0), ``web`` (time Claude
+    first read web content in this conversation, or 0)."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -239,11 +278,15 @@ def load_pending(path: Path) -> dict[str, Any]:
     tools = data.get("tools") or {}
     if isinstance(tools, list):  # format of 0.3.0 and older
         tools = {str(t): 0.0 for t in tools}
-    return {"tools": {str(k): float(v or 0) for k, v in tools.items()}, "asked": float(data.get("asked") or 0)}
+    return {
+        "tools": {str(k): float(v or 0) for k, v in tools.items()},
+        "asked": float(data.get("asked") or 0),
+        "web": float(data.get("web") or 0),
+    }
 
 
 def save_pending(path: Path, state: dict[str, Any]) -> None:
-    if not state.get("tools") and not state.get("asked"):
+    if not state.get("tools") and not state.get("asked") and not state.get("web"):
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -255,6 +298,14 @@ def add_pending(path: Path, tool_name: str) -> None:
     state = load_pending(path)
     state["tools"].setdefault(tool_name, time.time())
     save_pending(path, state)
+
+
+def mark_web(path: Path) -> None:
+    """Remember that the conversation now contains web content (called by the hook)."""
+    state = load_pending(path)
+    if not state["web"]:
+        state["web"] = time.time()
+        save_pending(path, state)
 
 
 def resolve_pending(

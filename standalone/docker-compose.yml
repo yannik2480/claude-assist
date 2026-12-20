@@ -33,6 +33,10 @@ services:
       # CLAUDE_ASSIST_APPROVAL_SCOPE: satellite     # satellite, always, never
       # CLAUDE_ASSIST_APPROVAL_ACTIONS: ""          # empty = locks, alarm, deleting, restart
       # CLAUDE_ASSIST_APPROVAL_TIMEOUT: 60          # seconds to wait for "Allow", 15-300
+      # CLAUDE_ASSIST_WEB_ACCESS: "off"            # off, search, search_fetch
+      # CLAUDE_ASSIST_WEB_MIN_LEVEL: admin          # read, control, edit, admin
+      # CLAUDE_ASSIST_WEB_FETCH_DOMAINS: home-assistant.io, github.com
+      # CLAUDE_ASSIST_WEB_GUARD: "true"             # protection after web content
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

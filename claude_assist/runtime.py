@@ -46,6 +46,10 @@ DEFAULTS: dict[str, Any] = {
     "approval_scope": "satellite",
     "approval_actions": [],
     "approval_timeout": 60,
+    "web_access": "off",
+    "web_min_level": "admin",
+    "web_fetch_domains": [],
+    "web_guard": True,
 }
 
 # Standalone: every option can also be set as CLAUDE_ASSIST_<OPTION> (for
@@ -135,6 +139,18 @@ approval_scope: satellite
 approval_actions: []
 # Seconds to wait for "Allow" (15-300). No answer counts as denied.
 approval_timeout: 60
+
+# Web access: off, search (Claude may search the web) or search_fetch (search
+# and open web pages). Web content can try to manipulate Claude, see the docs.
+web_access: "off"
+# Lowest permission level with web access: read, control, edit, admin
+web_min_level: admin
+# Only with search_fetch: domains whose pages Claude may open (and their
+# subdomains). Empty = any. Example: [home-assistant.io, github.com]
+web_fetch_domains: []
+# After web content in a conversation, every action that changes or switches
+# something needs a "yes" in the chat; phone approvals apply to chat too.
+web_guard: true
 """
 
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -204,7 +220,10 @@ def _clean(options: dict[str, Any]) -> dict[str, Any]:
         if not lo <= value <= hi:
             _issue(f"{key} {value} liegt außerhalb von {lo}-{hi}, nehme {min(hi, max(lo, value))}")
         out[key] = min(hi, max(lo, value))
-    for key in ("extra_mcp_servers", "confirm_tools", "confirm_exempt", "confirm_words", "approval_notify", "approval_actions"):
+    for key in (
+        "extra_mcp_servers", "confirm_tools", "confirm_exempt", "confirm_words",
+        "approval_notify", "approval_actions", "web_fetch_domains",
+    ):
         if isinstance(out[key], str):
             out[key] = [out[key]] if out[key].strip() else []
         if not isinstance(out[key], list):
@@ -217,11 +236,23 @@ def _clean(options: dict[str, Any]) -> dict[str, Any]:
         if not str(notify).startswith("notify."):
             _issue(f"approval_notify '{notify}' sollte mit 'notify.' beginnen, z. B. notify.mobile_app_mein_handy")
     # YAML reads 12345 or true as numbers/booleans; options are text, as from the Supervisor.
-    for key in ("model", "extra_instructions", "approval_scope"):
+    # YAML reads "off" without quotes as false.
+    if out["web_access"] is False:
+        out["web_access"] = "off"
+    for key in ("model", "extra_instructions", "approval_scope", "web_access", "web_min_level"):
         if out[key] is not None and not isinstance(out[key], str):
             out[key] = str(out[key])
-    for key in ("confirm_tools", "confirm_exempt", "confirm_words", "approval_notify", "approval_actions"):
+    for key in ("confirm_tools", "confirm_exempt", "confirm_words", "approval_notify", "approval_actions", "web_fetch_domains"):
         out[key] = [str(v) for v in out[key] if v is not None]
+    if out["web_access"] not in ("off", "search", "search_fetch"):
+        _issue(f"web_access '{out['web_access']}' gibt es nicht (off, search, search_fetch), nehme off")
+        out["web_access"] = "off"
+    if out["web_min_level"] not in ("read", "control", "edit", "admin"):
+        _issue(f"web_min_level '{out['web_min_level']}' gibt es nicht (read, control, edit, admin), nehme admin")
+        out["web_min_level"] = "admin"
+    for domain in out["web_fetch_domains"]:
+        if "/" in domain or " " in domain:
+            _issue(f"web_fetch_domains '{domain}' sollte nur die Domain sein, z. B. home-assistant.io")
     for pattern in out["confirm_exempt"]:
         if ":" not in pattern:
             _issue(f"confirm_exempt '{pattern}' braucht die Form werkzeug:aktion, z. B. mcp__home-assistant__ha_manage_pipeline:get")
@@ -254,6 +285,7 @@ def _clean(options: dict[str, Any]) -> dict[str, Any]:
         _issue(f"Umgebungsvariable {match} ist nicht gesetzt (in .env eintragen)")
     out["confirm_changes"] = bool(out["confirm_changes"])
     out["confirm_after_question"] = bool(out["confirm_after_question"])
+    out["web_guard"] = bool(out["web_guard"])
     return out
 
 

@@ -146,6 +146,10 @@ variable (`environment:` in the compose file, or `.env`) or in
 | `approval_scope` | `CLAUDE_ASSIST_APPROVAL_SCOPE` | `satellite` | Phone approval for `satellite` requests only, `always` or `never` |
 | `approval_actions` | `CLAUDE_ASSIST_APPROVAL_ACTIONS` | `[]` | Actions that need phone approval; empty = locks, alarm, deleting, restart |
 | `approval_timeout` | `CLAUDE_ASSIST_APPROVAL_TIMEOUT` | `60` | Seconds to wait for *Allow*, 15–300 |
+| `web_access` | `CLAUDE_ASSIST_WEB_ACCESS` | `off` | `off`, `search` or `search_fetch` (search and open pages), see the [docs](../claude_assist/DOCS.md#web-access) |
+| `web_min_level` | `CLAUDE_ASSIST_WEB_MIN_LEVEL` | `admin` | Lowest permission level with web access |
+| `web_fetch_domains` | `CLAUDE_ASSIST_WEB_FETCH_DOMAINS` | `[]` | Only with `search_fetch`: domains Claude may open; empty = any |
+| `web_guard` | `CLAUDE_ASSIST_WEB_GUARD` | `true` | After web content, every change or switch needs a "yes"; phone approvals apply to chat too |
 
 #### Options as variables
 
