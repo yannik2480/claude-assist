@@ -30,7 +30,9 @@ from gate import (
     DEFAULT_APPROVAL_ACTIONS,
     DEFAULT_CONFIRM_EXEMPT,
     DEFAULT_CONFIRM_TOOLS,
+    cleanup_pending,
     mark_question,
+    normalize_domain,
     pending_path,
     resolve_pending,
 )
@@ -257,7 +259,7 @@ def gate_settings(options: dict[str, Any]) -> dict[str, Any]:
         "web_access": web if (web := str(options.get("web_access") or "off")) in WEB_MODES else "off",
         "web_min_level": wl if (wl := str(options.get("web_min_level") or "admin")) in LEVELS[1:] else "admin",
         "web_fetch_domains": [
-            str(d).strip() for d in options.get("web_fetch_domains") or [] if str(d).strip()
+            d for d in (normalize_domain(x) for x in options.get("web_fetch_domains") or []) if d
         ],
         "web_guard": bool(options.get("web_guard", True)),
         "approval_notify": [str(n).strip() for n in options.get("approval_notify") or [] if str(n).strip()],
@@ -274,14 +276,10 @@ def web_mode(gate: dict[str, Any], level: str) -> str:
     return gate["web_access"] if LEVELS.index(level) >= LEVELS.index(gate["web_min_level"]) else "off"
 
 
-def web_tool_rules(mode: str, domains: list[str]) -> list[str]:
-    """--allowedTools entries for the web tools of a mode."""
-    if mode == "off":
-        return []
-    rules = ["WebSearch"]
-    if mode == "search_fetch":
-        rules += [f"WebFetch(domain:{d})" for d in domains] if domains else ["WebFetch"]
-    return rules
+def web_tool_rules(mode: str) -> list[str]:
+    """--allowedTools entries for the web tools of a mode. The allowed domains
+    for WebFetch are checked in the hook, so subdomains behave as documented."""
+    return {"search": ["WebSearch"], "search_fetch": ["WebSearch", "WebFetch"]}.get(mode, [])
 
 
 def phone_approval_applies(gate: dict[str, Any], satellite: str | None) -> bool:
@@ -579,7 +577,7 @@ class ClaudeRunner:
             ",".join(
                 (allowed_tools(level) or ["mcp__home-assistant__ha_get_skill_guide"])
                 + [f"mcp__{name}" for name in permitted]
-                + web_tool_rules(web, self.gate["web_fetch_domains"])
+                + web_tool_rules(web)
             ),
             "--disallowedTools",
             ",".join(DISALLOWED_TOOLS + web_blocked + hidden_tools(level) + blocked),
@@ -1012,6 +1010,15 @@ def create_app() -> web.Application:
     write_hook_settings(gate["approval_timeout"] + 30)
     for stale in POLICY_DIR.glob("*.json") if POLICY_DIR.exists() else ():
         stale.unlink(missing_ok=True)
+    if removed := cleanup_pending(PENDING_DIR):
+        _LOGGER.info("%d alte Bestätigungs-Dateien entfernt", removed)
+    if not runtime.STANDALONE:  # standalone reports this in its configuration check
+        raw = [str(d).strip() for d in options.get("web_fetch_domains") or [] if str(d).strip()]
+        if raw != gate["web_fetch_domains"]:
+            _LOGGER.warning(
+                "Erlaubte Domains für Webseiten: nur Domains angeben, verwende %s",
+                ", ".join(gate["web_fetch_domains"]) or "(keine)",
+            )
     ha_mcp = HaMcpServer()
     extra = extra_mcp_servers(options)
     write_mcp_config(ha_mcp.url, extra)

@@ -111,7 +111,7 @@ troubleshooting: **[standalone/README.md](standalone/README.md)**.
 | Tools that need confirmation | – | Empty = default list. Tool names, `*` as wildcard. |
 | Calls without confirmation | – | Exceptions as `tool:action`. Empty = read-only actions (`list`, `get` …) of the `ha_manage_*` tools. |
 | Confirmation waits (minutes) | `15` | How long a blocked change waits for "yes"; questions in between don't cancel it, a clear "no" does. `0` = next message only. |
-| "Yes" to Claude's question counts | on | A "yes" to Claude's question allows the change even if Claude asked before trying it. |
+| "Yes" to Claude's question counts | on | A "yes" to Claude's question allows the change even if Claude asked before trying it (not for deleting or restarting). |
 | More words for "yes" | – | Extra words or phrases that count as agreement. |
 | Phone approval via | – | `notify.mobile_app_…` services. Empty = off. |
 | Phone approval for | `satellite` | `satellite`, `always` or `never`. |
@@ -120,7 +120,7 @@ troubleshooting: **[standalone/README.md](standalone/README.md)**.
 | Web access | `off` | `off`, `search` (web search) or `search_fetch` (search and open pages). See [DOCS.md](claude_assist/DOCS.md#web-access). |
 | Web access from level | `admin` | Lowest permission level with web access. |
 | Allowed domains for web pages | – | Only with `search_fetch`: domains Claude may open. Empty = any. |
-| Protection after web content | on | After web content, every change or switch needs a "yes"; phone approvals apply to chat too. |
+| Protection after web content | on | After web content, every change or switch needs a "yes" for that exact call; phone approvals apply to chat too. |
 
 ## Who may use it: permission levels
 

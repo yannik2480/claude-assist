@@ -23,8 +23,10 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import os
 import re
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +86,19 @@ READ_ONLY_TOOLS = [
 ]
 
 WEB_TOOLS = ("WebSearch", "WebFetch")
+
+# Never covered by a "yes" to a mere question (confirm_after_question): these
+# still need the regular way (call, get blocked, ask, "yes").
+AFTER_QUESTION_EXCLUDED = [
+    HA + "ha_config_remove_*",
+    HA + "ha_config_delete_*",
+    HA + "ha_remove_*",
+    HA + "ha_delete_*",
+    HA + "ha_restart",
+    HA + "ha_reload_core",
+    "mcp__*__delete_*",
+    "mcp__*__remove_*",
+]
 
 DEFAULT_APPROVAL_ACTIONS = [
     "lock.*",
@@ -223,6 +238,19 @@ def read_only(tool_name: str, args: dict[str, Any], exempt_patterns: list[str]) 
     )
 
 
+def normalize_domain(value: str) -> str:
+    """'https://www.example.com:443/docs' or '*.example.com' -> 'www.example.com' / 'example.com'."""
+    from urllib.parse import urlparse
+
+    text = str(value or "").strip().lower()
+    if "://" in text:
+        text = urlparse(text).hostname or ""
+    text = text.split("/", 1)[0].split(":", 1)[0]
+    while text.startswith("*.") or text.startswith("."):
+        text = text[2:] if text.startswith("*.") else text[1:]
+    return text.rstrip(".")
+
+
 def domain_allowed(url: str, domains: list[str]) -> bool:
     """True if the URL's host is one of the domains or below one. Empty list = any."""
     if not domains:
@@ -230,11 +258,18 @@ def domain_allowed(url: str, domains: list[str]) -> bool:
     from urllib.parse import urlparse
 
     host = (urlparse(url).hostname or "").lower().rstrip(".")
-    for domain in domains:
-        domain = domain.strip().lower().lstrip("*.").rstrip(".")
+    for domain in (normalize_domain(d) for d in domains):
         if domain and (host == domain or host.endswith("." + domain)):
             return True
     return False
+
+
+def call_key(tool_name: str, args: dict[str, Any]) -> str:
+    """One exact call (tool and arguments), for confirmations after web content."""
+    digest = hashlib.sha256(
+        json.dumps(args, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+    ).hexdigest()[:16]
+    return f"{tool_name}#{digest}"
 
 
 def describe(tool_name: str, args: dict[str, Any], actions: list[str]) -> str:
@@ -267,45 +302,93 @@ def pending_path(directory: Path, conversation_id: str) -> Path:
     return directory / f"{digest}.json"
 
 
+def _empty_state() -> dict[str, Any]:
+    return {"tools": {}, "asked": 0.0, "web": 0.0}
+
+
 def load_pending(path: Path) -> dict[str, Any]:
-    """State of a conversation: ``tools`` {name: blocked at}, ``asked`` (time
-    of the last answer that ended with a question, or 0), ``web`` (time Claude
-    first read web content in this conversation, or 0)."""
+    """State of a conversation: ``tools`` {name or call key: blocked at},
+    ``asked`` (time of the last answer that ended with a question, or 0),
+    ``web`` (time Claude first read web content in this conversation, or 0).
+    An unreadable file counts as "web content seen", so the web guard stays on."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
-    tools = data.get("tools") or {}
-    if isinstance(tools, list):  # format of 0.3.0 and older
-        tools = {str(t): 0.0 for t in tools}
-    return {
-        "tools": {str(k): float(v or 0) for k, v in tools.items()},
-        "asked": float(data.get("asked") or 0),
-        "web": float(data.get("web") or 0),
-    }
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+        tools = data.get("tools") or {}
+        if isinstance(tools, list):  # format of 0.3.0 and older
+            tools = {str(t): 0.0 for t in tools}
+        return {
+            "tools": {str(k): float(v or 0) for k, v in tools.items()},
+            "asked": float(data.get("asked") or 0),
+            "web": float(data.get("web") or 0),
+        }
+    except FileNotFoundError:
+        return _empty_state()
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {**_empty_state(), "web": time.time()}
 
 
 def save_pending(path: Path, state: dict[str, Any]) -> None:
+    """Write atomically: readers never see a half-written file."""
     if not state.get("tools") and not state.get("asked") and not state.get("web"):
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state), encoding="utf-8")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(state), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+@contextmanager
+def _locked(path: Path):
+    """Serialize read-modify-write of one conversation's state (hook processes
+    can run in parallel with each other and with the server)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        import fcntl
+    except ImportError:  # not on Linux: no lock, atomic writes still apply
+        yield
+        return
+    with open(path.with_name(path.name + ".lock"), "a", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def cleanup_pending(directory: Path, max_age_days: float = 2) -> int:
+    """Remove state files of old conversations. Returns how many were removed."""
+    if not directory.exists():
+        return 0
+    limit = time.time() - max_age_days * 86400
+    removed = 0
+    for file in directory.iterdir():
+        try:
+            if file.stat().st_mtime < limit:
+                file.unlink()
+                removed += file.suffix == ".json"
+        except OSError:
+            continue
+    return removed
 
 
 def add_pending(path: Path, tool_name: str) -> None:
-    """Remember a blocked tool (called by the hook)."""
-    state = load_pending(path)
-    state["tools"].setdefault(tool_name, time.time())
-    save_pending(path, state)
+    """Remember a blocked tool or call key (called by the hook)."""
+    with _locked(path):
+        state = load_pending(path)
+        state["tools"].setdefault(tool_name, time.time())
+        save_pending(path, state)
 
 
 def mark_web(path: Path) -> None:
     """Remember that the conversation now contains web content (called by the hook)."""
-    state = load_pending(path)
-    if not state["web"]:
-        state["web"] = time.time()
-        save_pending(path, state)
+    with _locked(path):
+        state = load_pending(path)
+        if not state["web"]:
+            state["web"] = time.time()
+            save_pending(path, state)
 
 
 def resolve_pending(
@@ -317,6 +400,13 @@ def resolve_pending(
 ) -> tuple[list[str], bool, str]:
     """Decide what the user's message allows. Returns (tools allowed in this
     turn, allow every confirmable tool in this turn, log text)."""
+    with _locked(path):
+        return _resolve(path, text, keep_minutes, after_question, extra_words)
+
+
+def _resolve(
+    path: Path, text: str, keep_minutes: int, after_question: bool, extra_words: list[str] | None
+) -> tuple[list[str], bool, str]:
     now = time.time()
     state = load_pending(path)
     keep = max(0, keep_minutes) * 60
@@ -349,9 +439,10 @@ def resolve_pending(
 
 def mark_question(path: Path, answer: str) -> None:
     """Remember that Claude's answer ended with a question."""
-    state = load_pending(path)
-    state["asked"] = time.time() if answer.rstrip().endswith("?") else 0.0
-    save_pending(path, state)
+    with _locked(path):
+        state = load_pending(path)
+        state["asked"] = time.time() if answer.rstrip().endswith("?") else 0.0
+        save_pending(path, state)
 
 
 # --- Phone approval ---------------------------------------------------------

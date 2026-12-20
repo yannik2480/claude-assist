@@ -50,6 +50,7 @@ configuration:
     description: >-
       Hat Claude eine Frage gestellt und der Nutzer sagt Ja, sind Änderungen in
       dieser Runde erlaubt, auch wenn Claude sie vorher noch nicht versucht hat.
+      Nicht für Löschen, Entfernen oder Neustart.
   confirm_words:
     name: Weitere Wörter für "Ja"
     description: >-
@@ -90,5 +91,5 @@ configuration:
     name: Schutz nach Webinhalten
     description: >-
       Enthält eine Unterhaltung Webinhalte, braucht jede Aktion, die etwas
-      ändert oder schaltet, ein "Ja" im Chat, und die Freigabe per Handy gilt
-      auch für Chat-Anfragen. Empfohlen.
+      ändert oder schaltet, ein "Ja" im Chat für genau diesen Aufruf, und die
+      Freigabe per Handy gilt auch für Chat-Anfragen. Empfohlen.

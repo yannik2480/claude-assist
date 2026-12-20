@@ -108,14 +108,17 @@ How the confirmation behaves:
   ("nein", "stopp", "abbrechen", "lass das" …) does. `0` = the old behaviour:
   only the very next message counts.
 - *"Yes" to Claude's question counts* (`confirm_after_question`, default on):
-  if Claude's last answer ended with a question and the user agrees, every
-  tool of the confirm list is allowed in that turn, even if Claude asked
-  before trying it. Phone approvals still apply.
+  if Claude's last answer ended with a question and the user agrees, the tools
+  of the confirm list are allowed in that turn, even if Claude asked before
+  trying them. Deleting, removing, restarting and reloading are excluded; they
+  always take the regular way (call, blocked, ask, "yes"). Phone approvals
+  still apply.
 - *More words for "yes"* (`confirm_words`): words or phrases that also count
   as agreement at the start of a message, in addition to the built-in ones.
 
 The add-on log shows each decision ("Bestätigung erteilt / steht noch aus /
-nicht erteilt für: …").
+nicht erteilt für: …"). The state of a conversation is kept in
+`/data/pending` and removed after two days.
 
 Tools of additional MCP servers are not in the default lists. If they need a
 confirmation or a phone approval, write the full list yourself (the defaults
@@ -144,7 +147,9 @@ Off by default. *Web access* (`web_access`):
   It only sees the search results.
 - `search_fetch`: Claude may also open web pages. With *Allowed domains for
   web pages* (`web_fetch_domains`, e.g. `home-assistant.io`, `github.com`)
-  only pages on those domains and their subdomains; empty = any page.
+  only pages on those domains and their subdomains; empty = any page. Enter
+  domains only; a URL such as `https://www.example.com/docs` is reduced to
+  `www.example.com` (with a note in the log).
 
 *Web access from level* (`web_min_level`, default `admin`) decides which users
 get it. The hook checks every web call against these settings.
@@ -157,9 +162,9 @@ a conversation contains web content:
 
 - every call that changes or switches something (services, automations,
   notes …) needs the user's "yes" in the chat, just like a configuration
-  change. Reading stays free. A "yes" to a question Claude asked
-  (`confirm_after_question`) does not count here; Claude has to try the call
-  first and ask.
+  change. Reading stays free. The "yes" covers only that exact call (same
+  tool, same arguments), not the tool as a whole, and a "yes" to a question
+  Claude asked (`confirm_after_question`) does not count here.
 - phone approvals (*Actions that need phone approval*) also apply to chat
   requests, if phones are configured.
 

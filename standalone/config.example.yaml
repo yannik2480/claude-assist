@@ -56,7 +56,7 @@ confirm_exempt: []
 # it, a clear "no" does. 0 = only the very next message counts.
 confirm_keep_minutes: 15
 # A "yes" to a question Claude asked allows changes in that turn, even if
-# Claude hadn't tried them yet.
+# Claude hadn't tried them yet (not deleting, removing or restarting).
 confirm_after_question: true
 # More words or phrases that count as "yes" at the start of a message.
 # Example: [gemacht, sicher]
@@ -83,5 +83,6 @@ web_min_level: admin
 # subdomains). Empty = any. Example: [home-assistant.io, github.com]
 web_fetch_domains: []
 # After web content in a conversation, every action that changes or switches
-# something needs a "yes" in the chat; phone approvals apply to chat too.
+# something needs a "yes" in the chat for that exact call; phone approvals
+# apply to chat too.
 web_guard: true

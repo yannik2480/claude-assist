@@ -42,7 +42,8 @@ configuration:
     name: “Yes” to Claude's question counts
     description: >-
       If Claude asked a question and the user says yes, changes are allowed in
-      that turn even if Claude hadn't tried them yet.
+      that turn even if Claude hadn't tried them yet. Not for deleting,
+      removing or restarting.
   confirm_words:
     name: More words for "yes"
     description: >-
@@ -80,5 +81,5 @@ configuration:
     name: Protection after web content
     description: >-
       Once a conversation contains web content, every action that changes or
-      switches something needs a "yes" in the chat, and phone approvals apply
-      to chat requests too. Recommended.
+      switches something needs a "yes" in the chat for that exact call, and
+      phone approvals apply to chat requests too. Recommended.

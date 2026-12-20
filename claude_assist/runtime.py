@@ -57,7 +57,7 @@ DEFAULTS: dict[str, Any] = {
 ENV_PREFIX = "CLAUDE_ASSIST_"
 ENV_ALIASES = {"CLAUDE_CODE_OAUTH_TOKEN": "claude_code_oauth_token"}
 # CLAUDE_ASSIST_* variables that are not options.
-_ENV_RESERVED = {"DATA", "CONFIG", "HOST", "API_KEY", "HA_TOKEN", "WS_URL", "POLICY"}
+_ENV_RESERVED = {"DATA", "CONFIG", "HOST", "API_KEY", "HA_TOKEN", "WS_URL", "POLICY", "VERSION"}
 
 
 def env_name(option: str) -> str:
@@ -122,7 +122,7 @@ confirm_exempt: []
 # it, a clear "no" does. 0 = only the very next message counts.
 confirm_keep_minutes: 15
 # A "yes" to a question Claude asked allows changes in that turn, even if
-# Claude hadn't tried them yet.
+# Claude hadn't tried them yet (not deleting, removing or restarting).
 confirm_after_question: true
 # More words or phrases that count as "yes" at the start of a message.
 # Example: [gemacht, sicher]
@@ -149,7 +149,8 @@ web_min_level: admin
 # subdomains). Empty = any. Example: [home-assistant.io, github.com]
 web_fetch_domains: []
 # After web content in a conversation, every action that changes or switches
-# something needs a "yes" in the chat; phone approvals apply to chat too.
+# something needs a "yes" in the chat for that exact call; phone approvals
+# apply to chat too.
 web_guard: true
 """
 
@@ -198,6 +199,20 @@ def _issue(message: str) -> None:
 def _suggest(key: str, known: list[str]) -> str:
     match = difflib.get_close_matches(key, known, n=1, cutoff=0.6)
     return f", meintest du '{match[0]}'?" if match else ""
+
+
+_TRUE = {"1", "true", "yes", "y", "on", "ja", "j", "an"}
+_FALSE = {"0", "false", "no", "n", "off", "nein", "aus"}
+
+
+def _to_bool(value: Any) -> bool | None:
+    """True/False for a real bool or a yes/no word ("false" in quotes is False), else None."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    text = str(value).strip().lower()
+    return True if text in _TRUE else False if text in _FALSE else None
 
 
 def _clean(options: dict[str, Any]) -> dict[str, Any]:
@@ -250,9 +265,16 @@ def _clean(options: dict[str, Any]) -> dict[str, Any]:
     if out["web_min_level"] not in ("read", "control", "edit", "admin"):
         _issue(f"web_min_level '{out['web_min_level']}' gibt es nicht (read, control, edit, admin), nehme admin")
         out["web_min_level"] = "admin"
+    from gate import normalize_domain
+
+    domains = []
     for domain in out["web_fetch_domains"]:
-        if "/" in domain or " " in domain:
-            _issue(f"web_fetch_domains '{domain}' sollte nur die Domain sein, z. B. home-assistant.io")
+        clean = normalize_domain(domain)
+        if clean != domain.strip():
+            _issue(f"web_fetch_domains '{domain}': nur die Domain angeben, verwende '{clean}'")
+        if clean:
+            domains.append(clean)
+    out["web_fetch_domains"] = domains
     for pattern in out["confirm_exempt"]:
         if ":" not in pattern:
             _issue(f"confirm_exempt '{pattern}' braucht die Form werkzeug:aktion, z. B. mcp__home-assistant__ha_manage_pipeline:get")
@@ -283,17 +305,18 @@ def _clean(options: dict[str, Any]) -> dict[str, Any]:
                 _issue(f"extra_mcp_servers Eintrag {i}: {key} ist leer (fehlt die Variable in .env?)")
     for match in _missing_env:
         _issue(f"Umgebungsvariable {match} ist nicht gesetzt (in .env eintragen)")
-    out["confirm_changes"] = bool(out["confirm_changes"])
-    out["confirm_after_question"] = bool(out["confirm_after_question"])
-    out["web_guard"] = bool(out["web_guard"])
+    for key in ("confirm_changes", "confirm_after_question", "web_guard"):
+        value = _to_bool(out[key])
+        if value is None:
+            _issue(f"{key} '{out[key]}' ist kein Ja/Nein-Wert (true/false), nehme {str(DEFAULTS[key]).lower()}")
+            value = DEFAULTS[key]
+        out[key] = value
     return out
 
 
 _missing_env: set[str] = set()
 
 
-_TRUE = {"1", "true", "yes", "y", "on", "ja", "j", "an"}
-_FALSE = {"0", "false", "no", "n", "off", "nein", "aus"}
 
 
 def _env_value(option: str, name: str, raw: str) -> tuple[bool, Any]:
@@ -301,10 +324,9 @@ def _env_value(option: str, name: str, raw: str) -> tuple[bool, Any]:
     default = DEFAULTS[option]
     text = raw.strip()
     if isinstance(default, bool):
-        if text.lower() in _TRUE:
-            return True, True
-        if text.lower() in _FALSE:
-            return True, False
+        value = _to_bool(text)
+        if value is not None:
+            return True, value
         _issue(f"{name}='{text}' ist kein Ja/Nein-Wert (true/false, 1/0, ja/nein), wird ignoriert")
         return False, None
     if isinstance(default, list):

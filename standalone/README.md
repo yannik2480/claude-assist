@@ -140,7 +140,7 @@ variable (`environment:` in the compose file, or `.env`) or in
 | `confirm_tools` | `CLAUDE_ASSIST_CONFIRM_TOOLS` | `[]` | Tools that need that confirmation; empty = default list, `*` as wildcard |
 | `confirm_exempt` | `CLAUDE_ASSIST_CONFIRM_EXEMPT` | `[]` | Calls that never need it, as `tool:action`; empty = read-only actions of the `ha_manage_*` tools |
 | `confirm_keep_minutes` | `CLAUDE_ASSIST_CONFIRM_KEEP_MINUTES` | `15` | Minutes a blocked change waits for "yes"; a clear "no" cancels it, `0` = next message only |
-| `confirm_after_question` | `CLAUDE_ASSIST_CONFIRM_AFTER_QUESTION` | `true` | A "yes" to Claude's question allows the change even if Claude asked before trying it |
+| `confirm_after_question` | `CLAUDE_ASSIST_CONFIRM_AFTER_QUESTION` | `true` | A "yes" to Claude's question allows the change even if Claude asked before trying it (not for deleting or restarting) |
 | `confirm_words` | `CLAUDE_ASSIST_CONFIRM_WORDS` | `[]` | Extra words or phrases that count as "yes" |
 | `approval_notify` | `CLAUDE_ASSIST_APPROVAL_NOTIFY` | `[]` | Notify services for phone approval, e.g. `notify.mobile_app_my_phone`; empty = off |
 | `approval_scope` | `CLAUDE_ASSIST_APPROVAL_SCOPE` | `satellite` | Phone approval for `satellite` requests only, `always` or `never` |
@@ -149,7 +149,7 @@ variable (`environment:` in the compose file, or `.env`) or in
 | `web_access` | `CLAUDE_ASSIST_WEB_ACCESS` | `off` | `off`, `search` or `search_fetch` (search and open pages), see the [docs](../claude_assist/DOCS.md#web-access) |
 | `web_min_level` | `CLAUDE_ASSIST_WEB_MIN_LEVEL` | `admin` | Lowest permission level with web access |
 | `web_fetch_domains` | `CLAUDE_ASSIST_WEB_FETCH_DOMAINS` | `[]` | Only with `search_fetch`: domains Claude may open; empty = any |
-| `web_guard` | `CLAUDE_ASSIST_WEB_GUARD` | `true` | After web content, every change or switch needs a "yes"; phone approvals apply to chat too |
+| `web_guard` | `CLAUDE_ASSIST_WEB_GUARD` | `true` | After web content, every change or switch needs a "yes" for that exact call; phone approvals apply to chat too |
 
 #### Options as variables
 
