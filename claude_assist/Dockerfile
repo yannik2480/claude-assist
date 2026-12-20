@@ -33,6 +33,11 @@ ENV PYTHONUNBUFFERED=1 \
     HA_MCP_DISABLE_UPDATE_CHECK=1 \
     IS_SANDBOX=1
 
+# Version shown in the start message and /health. The Supervisor passes the
+# add-on version as BUILD_VERSION; the image workflow passes it as well.
+ARG BUILD_VERSION=""
+ENV CLAUDE_ASSIST_VERSION=${BUILD_VERSION}
+
 COPY server.py policy.py policy_hook.py gate.py runtime.py /app/
 
 # Standalone use (Docker/Compose): settings and state live in /data,

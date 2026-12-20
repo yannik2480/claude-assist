@@ -43,7 +43,9 @@ from policy import (
     normalize_level,
 )
 
-VERSION = "0.3.0"
+# From the image build (BUILD_VERSION = version in config.yaml); the constant is
+# only the fallback for builds without it.
+VERSION = os.environ.get("CLAUDE_ASSIST_VERSION", "").strip() or "0.4.0"
 PORT = 8099
 SERVICE = "claude_assist"
 
