@@ -46,7 +46,7 @@ configuration:
       dazwischen heben sie nicht auf, ein klares "Nein" schon. 0 = nur die
       direkt folgende Nachricht zählt.
   confirm_after_question:
-    name: "Ja" auf Claudes Rückfrage zählt
+    name: „Ja“ auf Claudes Rückfrage zählt
     description: >-
       Hat Claude eine Frage gestellt und der Nutzer sagt Ja, sind Änderungen in
       dieser Runde erlaubt, auch wenn Claude sie vorher noch nicht versucht hat.

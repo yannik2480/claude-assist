@@ -39,7 +39,7 @@ configuration:
       How long a blocked change waits for "yes". Questions in between don't
       cancel it, a clear "no" does. 0 = only the very next message counts.
   confirm_after_question:
-    name: "Yes" to Claude's question counts
+    name: “Yes” to Claude's question counts
     description: >-
       If Claude asked a question and the user says yes, changes are allowed in
       that turn even if Claude hadn't tried them yet.
