@@ -3,7 +3,7 @@
 Run Claude Assist next to a Home Assistant **container** (no Supervisor, no
 add-ons). It is the same image and code as the add-on: without a
 `SUPERVISOR_TOKEN` it starts in standalone mode, reads its settings from
-`data/config.yaml` and `.env`, and talks to Home Assistant over its normal API.
+environment variables (compose file, `.env`) and/or `data/config.yaml`, and talks to Home Assistant over its normal API.
 
 ```
 Assist dialog ──► Claude Assist integration ──HTTP :8099──► claude-assist container
@@ -98,8 +98,10 @@ docker compose run --rm claude-assist check   # tests settings, HA access and th
 docker compose up -d
 docker compose logs claude-assist             # shows host, port and key
 ```
-The first start writes `data/config.yaml` with every option explained. The
-defaults work; change it only if you want to.
+The defaults work. To change settings, use the `environment:` block of the
+compose file or `data/config.yaml` (see [Settings](#settings)). If no option is
+set as a variable, the first start writes `data/config.yaml` with every option
+explained.
 
 **6. Add the integration in Home Assistant.** Install *Claude Assist* from
 the Marketplace (HACS), restart Home Assistant, then *Settings → Devices &
@@ -118,32 +120,63 @@ conversation agent under *Settings → Voice assistants*.
 | `HA_URL` | – | Home Assistant address, set in the compose file (default `http://homeassistant:8123`) |
 | `CLAUDE_ASSIST_HOST` | – | Host shown in the log for the integration (compose file sets it) |
 | `CLAUDE_ASSIST_API_KEY` | – | Fixed key for the integration; empty = generated once into `data/api_key` |
-| `CLAUDE_ASSIST_MODEL`, `CLAUDE_ASSIST_TIMEOUT` | – | Override `model` / `timeout` from `config.yaml` |
-| any other, e.g. `TRILIUM_TOKEN` | – | Used in `config.yaml` as `${TRILIUM_TOKEN}` |
+| `CLAUDE_ASSIST_<OPTION>` | – | Any option below, see [Options as variables](#options-as-variables) |
+| any other, e.g. `TRILIUM_TOKEN` | – | Used in `config.yaml` or the compose file as `${TRILIUM_TOKEN}` |
 
-### `data/config.yaml` (behaviour)
+### Options
 
-The same options as the add-on. Every key is optional; the file written on the
-first start (also in [`config.example.yaml`](config.example.yaml)) explains each one.
+The same options as the add-on. Every option is optional. Set it either as a
+variable (`environment:` in the compose file, or `.env`) or in
+`data/config.yaml`; a variable wins over the file. With only variables, no
+`config.yaml` is needed and none is written.
 
-| Option | Default | Meaning |
-|---|---|---|
-| `model` | `sonnet` | `sonnet`, `opus` (more thorough, slower) or `haiku` (fastest) |
-| `timeout` | `240` | Seconds per answer, 30–600 |
-| `extra_instructions` | `""` | Added to Claude's system prompt (house rules, naming) |
-| `extra_mcp_servers` | `[]` | More MCP servers: `name`, `url`, `min_level` (`read`/`control`/`edit`/`admin`, default `admin`) and the sign-in, see [below](#signing-in-to-additional-mcp-servers) |
-| `confirm_changes` | `true` | Configuration changes run only after the user agrees in the chat |
-| `confirm_tools` | `[]` | Tools that need that confirmation; empty = default list, `*` as wildcard |
-| `confirm_exempt` | `[]` | Calls that never need it, as `tool:action`; empty = read-only actions of the `ha_manage_*` tools |
-| `confirm_keep_minutes` | `15` | Minutes a blocked change waits for "yes"; a clear "no" cancels it, `0` = next message only |
-| `confirm_after_question` | `true` | A "yes" to Claude's question allows the change even if Claude asked before trying it |
-| `confirm_words` | `[]` | Extra words or phrases that count as "yes" |
-| `approval_notify` | `[]` | Notify services for phone approval, e.g. `notify.mobile_app_my_phone`; empty = off |
-| `approval_scope` | `satellite` | Phone approval for `satellite` requests only, `always` or `never` |
-| `approval_actions` | `[]` | Actions that need phone approval; empty = locks, alarm, deleting, restart |
-| `approval_timeout` | `60` | Seconds to wait for *Allow*, 15–300 |
+| Option (`config.yaml`) | Variable | Default | Meaning |
+|---|---|---|---|
+| `model` | `CLAUDE_ASSIST_MODEL` | `sonnet` | `sonnet`, `opus` (more thorough, slower) or `haiku` (fastest) |
+| `timeout` | `CLAUDE_ASSIST_TIMEOUT` | `240` | Seconds per answer, 30–600 |
+| `extra_instructions` | `CLAUDE_ASSIST_EXTRA_INSTRUCTIONS` | `""` | Added to Claude's system prompt (house rules, naming) |
+| `extra_mcp_servers` | `CLAUDE_ASSIST_EXTRA_MCP_SERVERS` | `[]` | More MCP servers: `name`, `url`, `min_level` (`read`/`control`/`edit`/`admin`, default `admin`) and the sign-in, see [below](#signing-in-to-additional-mcp-servers) |
+| `confirm_changes` | `CLAUDE_ASSIST_CONFIRM_CHANGES` | `true` | Configuration changes run only after the user agrees in the chat |
+| `confirm_tools` | `CLAUDE_ASSIST_CONFIRM_TOOLS` | `[]` | Tools that need that confirmation; empty = default list, `*` as wildcard |
+| `confirm_exempt` | `CLAUDE_ASSIST_CONFIRM_EXEMPT` | `[]` | Calls that never need it, as `tool:action`; empty = read-only actions of the `ha_manage_*` tools |
+| `confirm_keep_minutes` | `CLAUDE_ASSIST_CONFIRM_KEEP_MINUTES` | `15` | Minutes a blocked change waits for "yes"; a clear "no" cancels it, `0` = next message only |
+| `confirm_after_question` | `CLAUDE_ASSIST_CONFIRM_AFTER_QUESTION` | `true` | A "yes" to Claude's question allows the change even if Claude asked before trying it |
+| `confirm_words` | `CLAUDE_ASSIST_CONFIRM_WORDS` | `[]` | Extra words or phrases that count as "yes" |
+| `approval_notify` | `CLAUDE_ASSIST_APPROVAL_NOTIFY` | `[]` | Notify services for phone approval, e.g. `notify.mobile_app_my_phone`; empty = off |
+| `approval_scope` | `CLAUDE_ASSIST_APPROVAL_SCOPE` | `satellite` | Phone approval for `satellite` requests only, `always` or `never` |
+| `approval_actions` | `CLAUDE_ASSIST_APPROVAL_ACTIONS` | `[]` | Actions that need phone approval; empty = locks, alarm, deleting, restart |
+| `approval_timeout` | `CLAUDE_ASSIST_APPROVAL_TIMEOUT` | `60` | Seconds to wait for *Allow*, 15–300 |
 
-Example with Trilium as a memory and phone approval:
+#### Options as variables
+
+The compose files list every variable, commented out. How values are written:
+
+- **Yes/no**: `"true"` / `"false"` (also `1`/`0`, `ja`/`nein`, `on`/`off`). Quote them in the compose file.
+- **Numbers**: as usual; out-of-range values are clamped and reported.
+- **Lists**: comma-separated, e.g. `notify.mobile_app_a, notify.mobile_app_b`, or as JSON `["a", "b"]`.
+- **Longer text and `extra_mcp_servers`**: a YAML block with `|`. `extra_mcp_servers` takes the same YAML (or JSON) as in `config.yaml`.
+- An empty variable counts as not set.
+
+```yaml
+    environment:
+      CLAUDE_ASSIST_MODEL: sonnet
+      CLAUDE_ASSIST_APPROVAL_NOTIFY: notify.mobile_app_my_phone
+      CLAUDE_ASSIST_EXTRA_INSTRUCTIONS: |
+        Answer briefly. The house has two floors.
+      CLAUDE_ASSIST_EXTRA_MCP_SERVERS: |
+        - name: trilium
+          url: https://notes.example.com/mcp
+          token: ${TRILIUM_TOKEN}      # TRILIUM_TOKEN=… in .env
+          min_level: admin
+```
+
+The start message and `check` say where the settings came from and report
+unknown `CLAUDE_ASSIST_…` variables, with a suggestion for typos.
+
+#### `data/config.yaml`
+
+The file written on the first start (also in [`config.example.yaml`](config.example.yaml))
+explains each option. Example with Trilium as a memory and phone approval:
 
 ```yaml
 model: sonnet
@@ -212,7 +245,9 @@ is set in the **integration** in Home Assistant, exactly as with the add-on.
 | `Claude-Token fehlt` / `Claude-Anmeldung fehlgeschlagen` | Create a new token with `claude setup-token` and copy it completely |
 | `Einstellungen aus /data/options.json (vom Add-on übernommen)` | `data/` was copied from the add-on. It works; to change settings create `data/config.yaml` (then `options.json` is ignored) |
 | `Unbekannte Option '…'` | Typo in `config.yaml`; the message suggests the right name |
-| `Umgebungsvariable … ist nicht gesetzt` | `config.yaml` uses `${NAME}` but `.env` has no `NAME=` |
+| `Unbekannte Variable CLAUDE_ASSIST_…` | Typo in a variable name; the message suggests the right one |
+| `… ist kein Ja/Nein-Wert` / `… ist kein gültiges YAML/JSON` | Value of a variable; quote yes/no values, write `extra_mcp_servers` as a YAML block with `\|` |
+| `Umgebungsvariable … ist nicht gesetzt` | `config.yaml` (or a `CLAUDE_ASSIST_…` value) uses `${NAME}` but `.env` has no `NAME=` |
 | MCP server tools missing or `401` from an extra server | Check the sign-in fields and the secret in `.env`; `check` shows which method is used |
 | `config.yaml ist kein gültiges YAML` | Usually indentation or tabs; indent with spaces |
 | Integration: cannot connect | Host/port from the log; with `network_mode: host` the port must be published on `127.0.0.1:8099` |

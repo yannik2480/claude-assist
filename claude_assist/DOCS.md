@@ -33,7 +33,7 @@ Claude may use, for example Trilium as a long-term memory. Each entry:
 | User name and password (Basic auth) | `username`, `password` | `Authorization: Basic <base64>` |
 | API key in its own header | `header_name`, `header_value` | e.g. `X-API-Key: <value>` |
 | Other `Authorization` schemes, e.g. `Token abc` | `header_name: Authorization`, `header_value: Token abc` | as given |
-| Several headers (standalone `config.yaml` only) | `headers` (mapping) | each header as given |
+| Several headers (standalone only: `config.yaml` or `CLAUDE_ASSIST_EXTRA_MCP_SERVERS`) | `headers` (mapping) | each header as given |
 
 Examples:
 

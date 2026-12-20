@@ -883,16 +883,10 @@ async def collect_status(
     rows: list[tuple[bool | None, str]] = []
     if runtime.STANDALONE:
         if runtime.ISSUES:
-            rows.append((False, f"Konfiguration {runtime.SOURCE}: {len(runtime.ISSUES)} Hinweis(e)"))
+            rows.append((False, f"Konfiguration aus {runtime.source_text()}: {len(runtime.ISSUES)} Hinweis(e)"))
             rows.extend((False, "  " + issue) for issue in runtime.ISSUES)
         else:
-            rows.append(
-                (
-                    True,
-                    f"Konfiguration {runtime.SOURCE} in Ordnung"
-                    + (" (vom Add-on übernommen, .env gilt zusätzlich)" if runtime.SOURCE == runtime.OPTIONS_FILE else ""),
-                )
-            )
+            rows.append((True, f"Konfiguration aus {runtime.source_text()} in Ordnung"))
         rows.append(await check_home_assistant())
     rows.append(token_status(options))
     if extra is None:

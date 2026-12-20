@@ -87,7 +87,7 @@ a second container next to it: same image, same features. Without a
 
 | | Add-on | Standalone |
 |---|---|---|
-| Settings | Add-on configuration | `data/config.yaml` (written with explanations on first start) + `.env` |
+| Settings | Add-on configuration | `CLAUDE_ASSIST_<OPTION>` variables in the compose file and/or `data/config.yaml`, secrets in `.env` |
 | Home Assistant access | Supervisor | `HA_URL` + long-lived access token of an administrator |
 | Integration setup | discovered automatically | added manually (host, port 8099, key from the log) |
 | Claude token | `claude setup-token` on a computer | `claude setup-token` on a computer, or `docker compose run --rm -it claude-assist claude setup-token` on the Docker host |

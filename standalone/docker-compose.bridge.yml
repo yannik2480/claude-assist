@@ -21,6 +21,30 @@ services:
     environment:
       HA_URL: http://homeassistant:8123          # service name on the network
       CLAUDE_ASSIST_HOST: claude-assist          # host to enter in the integration
+      # --- Settings (optional) -----------------------------------------------
+      # Every option of data/config.yaml can also be set here as
+      # CLAUDE_ASSIST_<OPTION>. A variable wins over config.yaml; with only
+      # variables, no config.yaml is needed. Secrets stay in .env and are used
+      # here as ${NAME}. Lists: comma-separated. Yes/no: true/false.
+      # CLAUDE_ASSIST_MODEL: sonnet                 # sonnet, opus, haiku
+      # CLAUDE_ASSIST_TIMEOUT: 240                  # seconds per answer, 30-600
+      # CLAUDE_ASSIST_EXTRA_INSTRUCTIONS: |         # added to Claude's system prompt
+      #   Answer briefly. The house has two floors.
+      # CLAUDE_ASSIST_EXTRA_MCP_SERVERS: |          # more MCP servers, YAML or JSON
+      #   - name: trilium
+      #     url: https://notes.example.com/mcp
+      #     token: ${TRILIUM_TOKEN}
+      #     min_level: admin
+      # CLAUDE_ASSIST_CONFIRM_CHANGES: "true"       # confirm configuration changes in the chat
+      # CLAUDE_ASSIST_CONFIRM_TOOLS: ""             # empty = default list
+      # CLAUDE_ASSIST_CONFIRM_EXEMPT: ""            # tool:action, empty = read-only actions
+      # CLAUDE_ASSIST_CONFIRM_KEEP_MINUTES: 15      # how long a change waits for "yes"
+      # CLAUDE_ASSIST_CONFIRM_AFTER_QUESTION: "true" # "yes" to Claude's question counts
+      # CLAUDE_ASSIST_CONFIRM_WORDS: ""             # more words that count as "yes"
+      # CLAUDE_ASSIST_APPROVAL_NOTIFY: notify.mobile_app_my_phone
+      # CLAUDE_ASSIST_APPROVAL_SCOPE: satellite     # satellite, always, never
+      # CLAUDE_ASSIST_APPROVAL_ACTIONS: ""          # empty = locks, alarm, deleting, restart
+      # CLAUDE_ASSIST_APPROVAL_TIMEOUT: 60          # seconds to wait for "Allow", 15-300
     volumes:
       - ./data:/data
     networks: [ha]                               # no published port needed

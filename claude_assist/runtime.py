@@ -48,12 +48,16 @@ DEFAULTS: dict[str, Any] = {
     "approval_timeout": 60,
 }
 
-# Environment variables that override single options in standalone mode.
-ENV_OPTIONS = {
-    "CLAUDE_CODE_OAUTH_TOKEN": "claude_code_oauth_token",
-    "CLAUDE_ASSIST_MODEL": "model",
-    "CLAUDE_ASSIST_TIMEOUT": "timeout",
-}
+# Standalone: every option can also be set as CLAUDE_ASSIST_<OPTION> (for
+# example CLAUDE_ASSIST_CONFIRM_KEEP_MINUTES=15). Variables win over config.yaml.
+ENV_PREFIX = "CLAUDE_ASSIST_"
+ENV_ALIASES = {"CLAUDE_CODE_OAUTH_TOKEN": "claude_code_oauth_token"}
+# CLAUDE_ASSIST_* variables that are not options.
+_ENV_RESERVED = {"DATA", "CONFIG", "HOST", "API_KEY", "HA_TOKEN", "WS_URL", "POLICY"}
+
+
+def env_name(option: str) -> str:
+    return ENV_PREFIX + option.upper()
 
 CONFIG_TEMPLATE = """\
 # Claude Assist settings (standalone container)
@@ -138,7 +142,7 @@ _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 def where() -> str:
     """Short German phrase for messages: where the user changes settings."""
-    return "im Container (.env bzw. config.yaml)" if STANDALONE else "in der Konfiguration des Add-ons"
+    return "im Container (Compose-Datei, .env oder config.yaml)" if STANDALONE else "in der Konfiguration des Add-ons"
 
 
 def log_hint() -> str:
@@ -166,6 +170,8 @@ def _expand(value: Any) -> Any:
 ISSUES: list[str] = []
 # File the standalone settings came from (for the start banner and `check`).
 SOURCE: Path = CONFIG_FILE
+# Options set by environment variables: option -> variable name.
+ENV_SOURCES: dict[str, str] = {}
 
 
 def _issue(message: str) -> None:
@@ -254,9 +260,75 @@ def _clean(options: dict[str, Any]) -> dict[str, Any]:
 _missing_env: set[str] = set()
 
 
+_TRUE = {"1", "true", "yes", "y", "on", "ja", "j", "an"}
+_FALSE = {"0", "false", "no", "n", "off", "nein", "aus"}
+
+
+def _env_value(option: str, name: str, raw: str) -> tuple[bool, Any]:
+    """Convert an environment variable to the option's type. (ok, value)."""
+    default = DEFAULTS[option]
+    text = raw.strip()
+    if isinstance(default, bool):
+        if text.lower() in _TRUE:
+            return True, True
+        if text.lower() in _FALSE:
+            return True, False
+        _issue(f"{name}='{text}' ist kein Ja/Nein-Wert (true/false, 1/0, ja/nein), wird ignoriert")
+        return False, None
+    if isinstance(default, list):
+        if option == "extra_mcp_servers" or text.startswith("["):
+            import yaml
+
+            try:
+                value = yaml.safe_load(text)
+            except yaml.YAMLError as err:
+                _issue(f"{name} ist kein gültiges YAML/JSON ({err}), wird ignoriert")
+                return False, None
+            if not isinstance(value, list):
+                _issue(f"{name} muss eine Liste sein (YAML '- name: …' oder JSON '[…]'), wird ignoriert")
+                return False, None
+            return True, _expand(value)
+        return True, [part.strip() for part in re.split(r"[,\n]", text) if part.strip()]
+    return True, _expand(text)
+
+
+def _apply_env(options: dict[str, Any]) -> None:
+    """Options from CLAUDE_ASSIST_<OPTION> (and CLAUDE_CODE_OAUTH_TOKEN)."""
+    ENV_SOURCES.clear()
+    names = {env_name(o): o for o in DEFAULTS} | ENV_ALIASES
+    for name, option in names.items():
+        raw = os.environ.get(name)
+        if raw is None or raw.strip() == "":
+            continue
+        ok, value = _env_value(option, name, raw)
+        if ok:
+            options[option] = value
+            ENV_SOURCES[option] = name
+    known = [env_name(o) for o in DEFAULTS]
+    for name in os.environ:
+        if name.startswith(ENV_PREFIX) and name not in names and name[len(ENV_PREFIX):] not in _ENV_RESERVED:
+            _issue(f"Unbekannte Variable {name} wird ignoriert{_suggest(name, known)}")
+
+
+def env_options_set() -> bool:
+    """True if at least one option comes from an environment variable."""
+    return any(os.environ.get(env_name(o), "").strip() for o in DEFAULTS)
+
+
+def source_text() -> str:
+    """Where the standalone settings came from, for the banner and `check`."""
+    parts = []
+    if SOURCE.exists():
+        parts.append(str(SOURCE) + (" (vom Add-on übernommen)" if SOURCE == OPTIONS_FILE else ""))
+    if ENV_SOURCES:
+        parts.append("Variablen " + ", ".join(sorted(ENV_SOURCES.values())))
+    return " + ".join(parts) if parts else "Standardwerte"
+
+
 def write_template() -> bool:
-    """Standalone first start: write a commented config.yaml. True if written."""
-    if not STANDALONE or CONFIG_FILE.exists() or OPTIONS_FILE.exists():
+    """Standalone first start: write a commented config.yaml. True if written.
+    Not when the options come from environment variables (compose file)."""
+    if not STANDALONE or CONFIG_FILE.exists() or OPTIONS_FILE.exists() or env_options_set():
         return False
     try:
         CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -313,10 +385,8 @@ def load_options() -> dict[str, Any]:
         options = _expand(loaded)
         _LOGGER.info("Konfiguration aus %s geladen", CONFIG_FILE)
     elif not OPTIONS_FILE.exists():
-        _LOGGER.info("Keine %s gefunden, nutze Standardwerte und Umgebungsvariablen", CONFIG_FILE)
-    for env, key in ENV_OPTIONS.items():
-        if os.environ.get(env):
-            options[key] = os.environ[env]
+        _LOGGER.info("Keine %s, nutze Umgebungsvariablen und Standardwerte", CONFIG_FILE)
+    _apply_env(options)
     return _clean(options)
 
 
