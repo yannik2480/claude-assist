@@ -22,6 +22,10 @@ options:
   extra_mcp_servers: []
   confirm_changes: true
   confirm_tools: []
+  confirm_exempt: []
+  confirm_keep_minutes: 15
+  confirm_after_question: true
+  confirm_words: []
   approval_notify: []
   approval_scope: satellite
   approval_actions: []
@@ -42,6 +46,12 @@ schema:
       min_level: list(read|control|edit|admin)?
   confirm_changes: bool
   confirm_tools:
+    - str
+  confirm_exempt:
+    - str
+  confirm_keep_minutes: int(0,1440)
+  confirm_after_question: bool
+  confirm_words:
     - str
   approval_notify:
     - str

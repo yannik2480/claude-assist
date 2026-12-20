@@ -132,8 +132,12 @@ first start (also in [`config.example.yaml`](config.example.yaml)) explains each
 | `timeout` | `240` | Seconds per answer, 30–600 |
 | `extra_instructions` | `""` | Added to Claude's system prompt (house rules, naming) |
 | `extra_mcp_servers` | `[]` | More MCP servers: `name`, `url`, `min_level` (`read`/`control`/`edit`/`admin`, default `admin`) and the sign-in, see [below](#signing-in-to-additional-mcp-servers) |
-| `confirm_changes` | `true` | Configuration changes run only after the user agrees in the next message |
+| `confirm_changes` | `true` | Configuration changes run only after the user agrees in the chat |
 | `confirm_tools` | `[]` | Tools that need that confirmation; empty = default list, `*` as wildcard |
+| `confirm_exempt` | `[]` | Calls that never need it, as `tool:action`; empty = read-only actions of the `ha_manage_*` tools |
+| `confirm_keep_minutes` | `15` | Minutes a blocked change waits for "yes"; a clear "no" cancels it, `0` = next message only |
+| `confirm_after_question` | `true` | A "yes" to Claude's question allows the change even if Claude asked before trying it |
+| `confirm_words` | `[]` | Extra words or phrases that count as "yes" |
 | `approval_notify` | `[]` | Notify services for phone approval, e.g. `notify.mobile_app_my_phone`; empty = off |
 | `approval_scope` | `satellite` | Phone approval for `satellite` requests only, `always` or `never` |
 | `approval_actions` | `[]` | Actions that need phone approval; empty = locks, alarm, deleting, restart |

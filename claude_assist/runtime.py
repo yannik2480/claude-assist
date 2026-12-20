@@ -38,6 +38,10 @@ DEFAULTS: dict[str, Any] = {
     "extra_mcp_servers": [],
     "confirm_changes": True,
     "confirm_tools": [],
+    "confirm_exempt": [],
+    "confirm_keep_minutes": 15,
+    "confirm_after_question": True,
+    "confirm_words": [],
     "approval_notify": [],
     "approval_scope": "satellite",
     "approval_actions": [],
@@ -97,11 +101,24 @@ extra_mcp_servers: []
 
 # Confirmation in the chat: configuration changes (automations, dashboards,
 # helpers, restart ...) and changing or deleting existing notes only run after
-# the user agrees in the next message.
+# the user agrees in the chat.
 confirm_changes: true
 # Tools that need this confirmation. Empty = built-in default list.
 # Tool names, * as wildcard, e.g. mcp__home-assistant__ha_config_set_*
 confirm_tools: []
+# Calls that never need it, as tool:action. Empty = built-in default list
+# (read-only actions such as list, get, view of the ha_manage_* tools).
+# Example: [mcp__home-assistant__ha_manage_pipeline:get]
+confirm_exempt: []
+# Minutes a blocked change waits for "yes". Questions in between don't cancel
+# it, a clear "no" does. 0 = only the very next message counts.
+confirm_keep_minutes: 15
+# A "yes" to a question Claude asked allows changes in that turn, even if
+# Claude hadn't tried them yet.
+confirm_after_question: true
+# More words or phrases that count as "yes" at the start of a message.
+# Example: [gemacht, sicher]
+confirm_words: []
 
 # Approval on the phone: sensitive actions send a notification with
 # Allow / Deny to these notify services of the Home Assistant companion app.
@@ -171,7 +188,7 @@ def _clean(options: dict[str, Any]) -> dict[str, Any]:
     if out["model"] not in ("sonnet", "opus", "haiku"):
         _issue(f"model '{out['model']}' gibt es nicht (sonnet, opus oder haiku), nehme sonnet")
         out["model"] = "sonnet"
-    for key, lo, hi in (("timeout", 30, 600), ("approval_timeout", 15, 300)):
+    for key, lo, hi in (("timeout", 30, 600), ("approval_timeout", 15, 300), ("confirm_keep_minutes", 0, 1440)):
         try:
             value = int(out[key])
         except (TypeError, ValueError):
@@ -181,7 +198,7 @@ def _clean(options: dict[str, Any]) -> dict[str, Any]:
         if not lo <= value <= hi:
             _issue(f"{key} {value} liegt außerhalb von {lo}-{hi}, nehme {min(hi, max(lo, value))}")
         out[key] = min(hi, max(lo, value))
-    for key in ("extra_mcp_servers", "confirm_tools", "approval_notify", "approval_actions"):
+    for key in ("extra_mcp_servers", "confirm_tools", "confirm_exempt", "confirm_words", "approval_notify", "approval_actions"):
         if isinstance(out[key], str):
             out[key] = [out[key]] if out[key].strip() else []
         if not isinstance(out[key], list):
@@ -197,8 +214,11 @@ def _clean(options: dict[str, Any]) -> dict[str, Any]:
     for key in ("model", "extra_instructions", "approval_scope"):
         if out[key] is not None and not isinstance(out[key], str):
             out[key] = str(out[key])
-    for key in ("confirm_tools", "approval_notify", "approval_actions"):
+    for key in ("confirm_tools", "confirm_exempt", "confirm_words", "approval_notify", "approval_actions"):
         out[key] = [str(v) for v in out[key] if v is not None]
+    for pattern in out["confirm_exempt"]:
+        if ":" not in pattern:
+            _issue(f"confirm_exempt '{pattern}' braucht die Form werkzeug:aktion, z. B. mcp__home-assistant__ha_manage_pipeline:get")
     for server in out["extra_mcp_servers"]:
         if isinstance(server, dict):
             for key, value in list(server.items()):
@@ -227,6 +247,7 @@ def _clean(options: dict[str, Any]) -> dict[str, Any]:
     for match in _missing_env:
         _issue(f"Umgebungsvariable {match} ist nicht gesetzt (in .env eintragen)")
     out["confirm_changes"] = bool(out["confirm_changes"])
+    out["confirm_after_question"] = bool(out["confirm_after_question"])
     return out
 
 

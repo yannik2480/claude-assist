@@ -23,6 +23,7 @@ from gate import (  # noqa: E402
     ask_phone,
     describe,
     effective_call,
+    exempt,
     matches,
     service_actions,
 )
@@ -70,15 +71,20 @@ def main() -> int:
 
     # 2. Confirmation in the chat.
     confirm = policy.get("confirm") or {}
-    if confirm.get("enabled") and matches(confirm.get("patterns") or [], name, actions):
-        if name not in (confirm.get("allowed") or []):
+    if (
+        confirm.get("enabled")
+        and matches(confirm.get("patterns") or [], name, actions)
+        and not exempt(confirm.get("exempt") or [], name, args)
+    ):
+        if not confirm.get("allow_all") and name not in (confirm.get("allowed") or []):
             if confirm.get("pending_file"):
                 add_pending(Path(confirm["pending_file"]), name)
             return block(
                 "Bestätigung erforderlich: Diese Änderung darf erst nach Zustimmung des Nutzers "
                 "ausgeführt werden. Beschreibe ihm kurz und verständlich, was du tun willst, und "
-                "frage, ob du das machen sollst. Stimmt er in seiner nächsten Nachricht zu, rufe "
-                "dasselbe Werkzeug noch einmal auf."
+                "frage mit einer Ja/Nein-Frage, ob du das machen sollst. Antworte danach nichts "
+                "weiter. Stimmt er zu, rufe dasselbe Werkzeug mit denselben Angaben noch einmal "
+                "auf. Diese Bestätigung geschieht im Chat, nicht auf dem Handy."
             )
 
     # 3. Approval on the phone.

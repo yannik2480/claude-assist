@@ -66,8 +66,8 @@ everyone else.
 
 **Confirm changes in the chat** (default on): tools in *Tools that need
 confirmation* are blocked the first time. Claude describes the change and
-asks; only if the user's next message agrees ("ja", "mach", "okay" …) are
-exactly those tools allowed for that turn. Default list:
+asks; when the user agrees ("ja", "mach", "okay", "du darfst", "versuch es
+nochmal" …) exactly those tools are allowed for that turn. Default list:
 
 - `mcp__home-assistant__ha_config_set_*`
 - `mcp__home-assistant__ha_config_remove_*`
@@ -89,6 +89,33 @@ exactly those tools allowed for that turn. Default list:
 
 A message that contains a "no" ("nein", "nicht", "stopp", "no", "don't" …)
 never counts as agreement, even if it starts with "ja" or "bitte".
+
+How the confirmation behaves:
+
+- *Calls without confirmation* (`confirm_exempt`): exceptions to the list
+  above as `tool:action`, where *action* is the call's `action` (or `mode`)
+  argument, empty if it has none. Empty option = default list, the read-only
+  actions of the `ha_manage_*` tools:
+  `ha_manage_pipeline:list|get`, `ha_manage_backup:list|view|diff`,
+  `ha_manage_updates:` (no action)`|list|get`,
+  `ha_manage_theme:list|get_engine_theme`,
+  `ha_manage_blueprints:list|get|substitute`, `ha_manage_energy_prefs:get`,
+  `ha_manage_logs:recorder/list_statistic_ids|recorder/validate_statistics`
+  (each with the prefix `mcp__home-assistant__`). A list you set replaces it.
+- *Confirmation waits (minutes)* (`confirm_keep_minutes`, default 15): a
+  blocked change keeps waiting for a "yes" for that long. A question or remark
+  in between doesn't cancel it; a message that starts with a clear "no"
+  ("nein", "stopp", "abbrechen", "lass das" …) does. `0` = the old behaviour:
+  only the very next message counts.
+- *"Yes" to Claude's question counts* (`confirm_after_question`, default on):
+  if Claude's last answer ended with a question and the user agrees, every
+  tool of the confirm list is allowed in that turn, even if Claude asked
+  before trying it. Phone approvals still apply.
+- *More words for "yes"* (`confirm_words`): words or phrases that also count
+  as agreement at the start of a message, in addition to the built-in ones.
+
+The add-on log shows each decision ("Bestätigung erteilt / steht noch aus /
+nicht erteilt für: …").
 
 Tools of additional MCP servers are not in the default lists. If they need a
 confirmation or a phone approval, write the full list yourself (the defaults

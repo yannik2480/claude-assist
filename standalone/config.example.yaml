@@ -43,11 +43,24 @@ extra_mcp_servers: []
 
 # Confirmation in the chat: configuration changes (automations, dashboards,
 # helpers, restart ...) and changing or deleting existing notes only run after
-# the user agrees in the next message.
+# the user agrees in the chat.
 confirm_changes: true
 # Tools that need this confirmation. Empty = built-in default list.
 # Tool names, * as wildcard, e.g. mcp__home-assistant__ha_config_set_*
 confirm_tools: []
+# Calls that never need it, as tool:action. Empty = built-in default list
+# (read-only actions such as list, get, view of the ha_manage_* tools).
+# Example: [mcp__home-assistant__ha_manage_pipeline:get]
+confirm_exempt: []
+# Minutes a blocked change waits for "yes". Questions in between don't cancel
+# it, a clear "no" does. 0 = only the very next message counts.
+confirm_keep_minutes: 15
+# A "yes" to a question Claude asked allows changes in that turn, even if
+# Claude hadn't tried them yet.
+confirm_after_question: true
+# More words or phrases that count as "yes" at the start of a message.
+# Example: [gemacht, sicher]
+confirm_words: []
 
 # Approval on the phone: sensitive actions send a notification with
 # Allow / Deny to these notify services of the Home Assistant companion app.

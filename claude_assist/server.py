@@ -28,10 +28,11 @@ from aiohttp import ClientSession, ClientTimeout, web
 
 from gate import (
     DEFAULT_APPROVAL_ACTIONS,
+    DEFAULT_CONFIRM_EXEMPT,
     DEFAULT_CONFIRM_TOOLS,
-    is_affirmative,
+    mark_question,
     pending_path,
-    take_pending,
+    resolve_pending,
 )
 import runtime
 from policy import (
@@ -248,11 +249,23 @@ def gate_settings(options: dict[str, Any]) -> dict[str, Any]:
     return {
         "confirm_enabled": bool(options.get("confirm_changes", True)),
         "confirm_tools": [str(p) for p in options.get("confirm_tools") or []] or DEFAULT_CONFIRM_TOOLS,
+        "confirm_exempt": [str(p) for p in options.get("confirm_exempt") or []] or DEFAULT_CONFIRM_EXEMPT,
+        "confirm_keep_minutes": max(0, int(options.get("confirm_keep_minutes", 15) or 0)),
+        "confirm_words": [str(w).strip() for w in options.get("confirm_words") or [] if str(w).strip()],
+        "confirm_after_question": bool(options.get("confirm_after_question", True)),
         "approval_notify": [str(n).strip() for n in options.get("approval_notify") or [] if str(n).strip()],
         "approval_scope": scope if scope in ("satellite", "always", "never") else "satellite",
         "approval_actions": [str(p) for p in options.get("approval_actions") or []] or DEFAULT_APPROVAL_ACTIONS,
         "approval_timeout": int(options.get("approval_timeout") or 60),
     }
+
+
+def phone_approval_applies(gate: dict[str, Any], satellite: str | None) -> bool:
+    """Whether phone approvals are asked for a request (from this satellite)."""
+    return bool(gate["approval_notify"]) and (
+        gate["approval_scope"] == "always"
+        or (gate["approval_scope"] == "satellite" and satellite is not None)
+    )
 
 
 def write_hook_settings(hook_timeout: int = 15) -> None:
@@ -390,6 +403,7 @@ def build_system_prompt(
     exposed_only: bool = False,
     extra_servers: list[str] | None = None,
     confirm_enabled: bool = False,
+    phone_approval: bool = False,
 ) -> str:
     lines = [
         "Du bist Claude Assist, der Assistent dieses Home-Assistant-Systems.",
@@ -411,12 +425,19 @@ def build_system_prompt(
         "Nutzer darum bittet.",
         (
             "- Änderungen an der Konfiguration (und weitere, die der Besitzer festlegt) brauchen eine "
-            "Bestätigung, die das System technisch prüft. Rufe das Werkzeug mit den fertigen "
-            "Angaben auf. Wird es mit 'Bestätigung erforderlich' blockiert, beschreibe kurz, "
-            "was du tun willst, und frage. Stimmt der Nutzer in seiner nächsten Nachricht zu, "
-            "rufe genau dieses Werkzeug noch einmal auf. Manche Aktionen brauchen zusätzlich "
-            "eine Freigabe auf dem Handy des Besitzers; wird sie abgelehnt oder kommt sie "
-            "nicht, sag das dem Nutzer."
+            "Bestätigung im Chat, die das System technisch prüft. Frag dafür nicht vorher, "
+            "sondern rufe das Werkzeug gleich mit den fertigen Angaben auf. Nur wenn es mit "
+            "'Bestätigung erforderlich' blockiert wird, beschreibe kurz, was du tun willst, und "
+            "frage mit einer Ja/Nein-Frage. Stimmt der Nutzer zu, rufe genau dieses Werkzeug "
+            "mit denselben Angaben noch einmal auf. Lesende Aufrufe brauchen keine Bestätigung."
+            + (
+                " Manche heiklen Aktionen brauchen bei dieser Anfrage zusätzlich eine Freigabe auf "
+                "dem Handy des Besitzers; das System fragt sie selbst an. Wird sie abgelehnt "
+                "oder kommt sie nicht, sag das dem Nutzer."
+                if phone_approval
+                else " Eine Freigabe auf dem Handy gibt es bei dieser Anfrage nicht; erwähne "
+                "sie nicht."
+            )
             if confirm_enabled
             else "- Bevor du Konfiguration änderst, anlegst oder löschst (Automationen, Skripte, "
             "Szenen, Helfer, Dashboards, Entitäten, Geräte, Bereiche, Integrationen, "
@@ -426,7 +447,10 @@ def build_system_prompt(
             "Nachricht zustimmt."
         ),
         "- Bevor du Automationen, Skripte, Szenen, Helfer oder Dashboards erstellst "
-        "oder änderst, lies die Best Practices mit ha_get_skill_guide.",
+        "oder änderst, lies die Best Practices mit ha_get_skill_guide. Verlangt ein "
+        "Werkzeug einen BestPracticeKey (oder einen ähnlichen Nachweis), übernimm ihn "
+        "aus der Antwort von ha_get_skill_guide und gib ihn mit. Er ist kein Geheimnis, "
+        "sondern bestätigt nur, dass du die Regeln gelesen hast.",
         "- Sage nach einer Änderung in einem Satz, was du gemacht hast.",
         "- Wenn etwas fehlschlägt, erkläre es in einfachen Worten.",
     ]
@@ -578,19 +602,23 @@ class ClaudeRunner:
         policy_file = POLICY_DIR / f"{uuid.uuid4().hex}.json"
         gate = self.gate
         pending_file = pending_path(PENDING_DIR, conversation_id or uuid.uuid4().hex)
-        # Tools Claude asked about in the previous turn are allowed now, if (and
-        # only if) the user agrees in this message. Anything else cancels them.
-        waiting = take_pending(pending_file)
-        allowed = waiting if waiting and is_affirmative(text) else []
-        if waiting:
-            _LOGGER.info(
-                "Bestätigung %s für: %s", "erteilt" if allowed else "nicht erteilt", ", ".join(waiting)
+        # Tools that were blocked for a confirmation are allowed now if the
+        # user agrees in this message. A clear "no" (or, with
+        # confirm_keep_minutes 0, any other message) cancels them.
+        allowed: list[str] = []
+        allow_all = False
+        if gate["confirm_enabled"]:
+            allowed, allow_all, note = resolve_pending(
+                pending_file,
+                text,
+                gate["confirm_keep_minutes"],
+                gate["confirm_after_question"],
+                gate["confirm_words"],
             )
+            if note:
+                _LOGGER.info("%s", note)
         notify = gate["approval_notify"]
-        approval_required = bool(notify) and (
-            gate["approval_scope"] == "always"
-            or (gate["approval_scope"] == "satellite" and satellite is not None)
-        )
+        approval_required = phone_approval_applies(gate, satellite)
         policy_file.write_text(
             json.dumps(
                 {
@@ -600,7 +628,9 @@ class ClaudeRunner:
                     "confirm": {
                         "enabled": gate["confirm_enabled"],
                         "patterns": gate["confirm_tools"],
+                        "exempt": gate["confirm_exempt"],
                         "allowed": allowed,
+                        "allow_all": allow_all,
                         "pending_file": str(pending_file),
                     },
                     "approval": {
@@ -615,9 +645,12 @@ class ClaudeRunner:
             encoding="utf-8",
         )
         try:
-            return await self._run(text, session_id, system_prompt, level, policy_file)
+            answer, new_session = await self._run(text, session_id, system_prompt, level, policy_file)
         finally:
             policy_file.unlink(missing_ok=True)
+        if gate["confirm_enabled"] and gate["confirm_after_question"]:
+            mark_question(pending_file, answer)
+        return answer, new_session
 
     async def _run(
         self, text: str, session_id: str | None, system_prompt: str, level: str, policy_file: Path
@@ -758,6 +791,7 @@ async def handle_conversation(request: web.Request) -> web.Response:
                     exposed is not None,
                     runner.extra_server_names(level),
                     runner.gate["confirm_enabled"],
+                    phone_approval_applies(runner.gate, satellite),
                 ),
                 level,
                 exposed,

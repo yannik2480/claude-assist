@@ -109,6 +109,10 @@ troubleshooting: **[standalone/README.md](standalone/README.md)**.
 | Additional MCP servers | – | More MCP servers over HTTP (e.g. Trilium): `name`, `url`, `min_level` and the sign-in the server expects: `token` (Bearer), `username` + `password` (Basic) or `header_name` + `header_value` (e.g. `X-API-Key`). Details in [DOCS.md](claude_assist/DOCS.md#additional-mcp-servers). |
 | Confirm changes in the chat | on | Technical two-step confirmation for configuration changes. |
 | Tools that need confirmation | – | Empty = default list. Tool names, `*` as wildcard. |
+| Calls without confirmation | – | Exceptions as `tool:action`. Empty = read-only actions (`list`, `get` …) of the `ha_manage_*` tools. |
+| Confirmation waits (minutes) | `15` | How long a blocked change waits for "yes"; questions in between don't cancel it, a clear "no" does. `0` = next message only. |
+| "Yes" to Claude's question counts | on | A "yes" to Claude's question allows the change even if Claude asked before trying it. |
+| More words for "yes" | – | Extra words or phrases that count as agreement. |
 | Phone approval via | – | `notify.mobile_app_…` services. Empty = off. |
 | Phone approval for | `satellite` | `satellite`, `always` or `never`. |
 | Actions that need phone approval | – | Empty = default list. `lock.*`, `alarm_control_panel.alarm_disarm` or tool names. |
@@ -149,7 +153,7 @@ conservative:
   the level you chose (see above). By default only administrators can use it.
 - **Asks before changing things.** Before it creates, edits or deletes
   configuration, or restarts Home Assistant, Claude describes the change and
-  waits for your "yes" in the next message. Controlling devices happens
+  waits for your "yes" in the chat. Read-only calls run without asking. Controlling devices happens
   directly. With *Confirm changes in the chat* on (default), the `PreToolUse` hook enforces this.
 - **Phone approval**: sensitive actions can require an "Allow" tap
   in the companion app, by default for voice satellites only.

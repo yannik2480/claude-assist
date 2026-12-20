@@ -3,8 +3,11 @@
 Two independent gates, both enforced in the PreToolUse hook:
 
 * Confirmation in the chat: tools matching ``confirm_tools`` are blocked the
-  first time. Claude has to describe the change and ask. Only if the user's
-  next message agrees does the add-on allow exactly those tools for that turn.
+  first time. Claude has to describe the change and ask. When the user agrees,
+  the add-on allows exactly those tools for that turn. A blocked tool keeps
+  waiting for ``confirm_keep_minutes`` (questions in between don't cancel it,
+  a clear "no" does). Calls matching ``confirm_exempt`` (``tool:action``, e.g.
+  read-only actions of ``ha_manage_*``) never need a confirmation.
 * Approval on the phone: actions matching ``approval_actions`` (tools or
   ``domain.service`` of a service call) send an actionable notification to the
   configured phones and wait for "Erlauben". Without an answer the call is
@@ -21,6 +24,7 @@ import fnmatch
 import hashlib
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +52,21 @@ DEFAULT_CONFIRM_TOOLS = [
     HA + "ha_delete_file",
 ]
 
+# Read-only actions of tools in the confirm list. Pattern: ``<tool>:<action>``,
+# where <action> is the call's ``action`` (or ``mode``) argument, "" if absent.
+_READ_ACTIONS = {
+    "ha_manage_pipeline": ["list", "get"],
+    "ha_manage_backup": ["list", "view", "diff"],
+    "ha_manage_updates": ["", "list", "get"],
+    "ha_manage_theme": ["list", "get_engine_theme"],
+    "ha_manage_blueprints": ["list", "get", "substitute"],
+    "ha_manage_energy_prefs": ["get"],
+    "ha_manage_logs": ["recorder/list_statistic_ids", "recorder/validate_statistics"],
+}
+DEFAULT_CONFIRM_EXEMPT = [
+    f"{HA}{tool}:{action}" for tool, actions in _READ_ACTIONS.items() for action in actions
+]
+
 DEFAULT_APPROVAL_ACTIONS = [
     "lock.*",
     "alarm_control_panel.*",
@@ -62,7 +81,10 @@ _PROXIES = {"ha_call_read_tool", "ha_call_write_tool", "ha_call_delete_tool"}
 _YES = re.compile(
     r"^\W*(ja|jo|jep|jawohl|klar|gerne|gern|ok|okay|okey|mach|mach das|mach es|machs|"
     r"bitte|einverstanden|bestätigt|bestaetigt|passt|los|go|yes|yep|sure|do it|"
-    r"freigegeben|erlaubt|zustimmen|stimmt)\b",
+    r"freigegeben|erlaubt|zustimmen|stimmt|genau|richtig|unbedingt|selbstverständlich|"
+    r"darfst du|du darfst|darfst|versuch|versuche|versuchs|probier|probiere|probiers|"
+    r"nochmal|noch mal|noch einmal|weiter|mach weiter|leg an|leg es an|anlegen|"
+    r"ausführen|führ aus|führ es aus|go ahead|try again|please do)\b",
     re.IGNORECASE,
 )
 
@@ -78,9 +100,32 @@ _NO = re.compile(
 )
 
 
-def is_affirmative(text: str) -> bool:
-    text = text or ""
-    return bool(_YES.match(text)) and not _NO.search(text)
+# A clear "no" at the start cancels waiting confirmations. A "nicht" somewhere
+# in a longer message is not enough for that; such a message is just no "yes".
+_CANCEL = re.compile(
+    r"^\W*(nein|nee|nö|noe|stopp?|halt|abbrechen|abbruch|lass das|lass es|lieber nicht|"
+    r"doch nicht|auf keinen fall|no|nope|cancel|stop|don'?t|never mind)\b",
+    re.IGNORECASE,
+)
+
+
+def is_affirmative(text: str, extra_words: list[str] | None = None) -> bool:
+    """The message agrees: it starts with a "yes" (built-in or ``extra_words``)
+    and contains no "no"."""
+    text = (text or "").strip()
+    if _NO.search(text):
+        return False
+    if _YES.match(text):
+        return True
+    low = text.lower().lstrip(" \t\"'„“-–—.,!:;")
+    return any(
+        w.strip() and re.match(re.escape(w.strip().lower()) + r"(\W|$)", low)
+        for w in extra_words or []
+    )
+
+
+def is_cancel(text: str) -> bool:
+    return bool(_CANCEL.match(text or ""))
 
 
 def _as_obj(value: Any) -> Any:
@@ -139,6 +184,21 @@ def matches(patterns: list[str], tool_name: str, actions: list[str]) -> bool:
     return False
 
 
+def call_action(args: dict[str, Any]) -> str:
+    """The ``action`` (or ``mode``) argument of a call, "" if there is none."""
+    for key in ("action", "mode"):
+        value = args.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def exempt(patterns: list[str], tool_name: str, args: dict[str, Any]) -> bool:
+    """True if ``tool:action`` matches one of the patterns (no confirmation)."""
+    key = f"{tool_name}:{call_action(args)}"
+    return any(fnmatch.fnmatchcase(key, p) for p in patterns if ":" in p)
+
+
 def describe(tool_name: str, args: dict[str, Any], actions: list[str]) -> str:
     """Short human description for the notification."""
     if actions:
@@ -169,25 +229,78 @@ def pending_path(directory: Path, conversation_id: str) -> Path:
     return directory / f"{digest}.json"
 
 
-def add_pending(path: Path, tool_name: str) -> None:
+def load_pending(path: Path) -> dict[str, Any]:
+    """State of a conversation: ``tools`` {name: blocked at}, ``asked`` (time
+    of the last answer that ended with a question, or 0)."""
     try:
-        tools = json.loads(path.read_text(encoding="utf-8")).get("tools", [])
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        tools = []
-    if tool_name not in tools:
-        tools.append(tool_name)
+        data = {}
+    tools = data.get("tools") or {}
+    if isinstance(tools, list):  # format of 0.3.0 and older
+        tools = {str(t): 0.0 for t in tools}
+    return {"tools": {str(k): float(v or 0) for k, v in tools.items()}, "asked": float(data.get("asked") or 0)}
+
+
+def save_pending(path: Path, state: dict[str, Any]) -> None:
+    if not state.get("tools") and not state.get("asked"):
+        path.unlink(missing_ok=True)
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"tools": tools}), encoding="utf-8")
+    path.write_text(json.dumps(state), encoding="utf-8")
 
 
-def take_pending(path: Path) -> list[str]:
-    """Read and remove the tools waiting for confirmation."""
-    try:
-        tools = json.loads(path.read_text(encoding="utf-8")).get("tools", [])
-    except (OSError, ValueError):
-        tools = []
-    path.unlink(missing_ok=True)
-    return [str(t) for t in tools]
+def add_pending(path: Path, tool_name: str) -> None:
+    """Remember a blocked tool (called by the hook)."""
+    state = load_pending(path)
+    state["tools"].setdefault(tool_name, time.time())
+    save_pending(path, state)
+
+
+def resolve_pending(
+    path: Path,
+    text: str,
+    keep_minutes: int,
+    after_question: bool,
+    extra_words: list[str] | None = None,
+) -> tuple[list[str], bool, str]:
+    """Decide what the user's message allows. Returns (tools allowed in this
+    turn, allow every confirmable tool in this turn, log text)."""
+    now = time.time()
+    state = load_pending(path)
+    keep = max(0, keep_minutes) * 60
+    if keep:
+        state["tools"] = {t: ts for t, ts in state["tools"].items() if not ts or now - ts <= keep}
+    asked = bool(state["asked"]) and (not keep or now - state["asked"] <= keep)
+    state["asked"] = 0.0
+    waiting = sorted(state["tools"])
+    allowed: list[str] = []
+    allow_all = False
+    if is_affirmative(text, extra_words):
+        if waiting:
+            allowed, state["tools"] = waiting, {}
+            note = "Bestätigung erteilt für: " + ", ".join(waiting)
+        elif asked and after_question:
+            allow_all = True
+            note = "Bestätigung erteilt (Zustimmung auf Rückfrage)"
+        else:
+            note = ""
+    elif waiting and (is_cancel(text) or not keep):
+        state["tools"] = {}
+        note = "Bestätigung nicht erteilt für: " + ", ".join(waiting)
+    elif waiting:
+        note = "Bestätigung steht noch aus für: " + ", ".join(waiting)
+    else:
+        note = ""
+    save_pending(path, state)
+    return allowed, allow_all, note
+
+
+def mark_question(path: Path, answer: str) -> None:
+    """Remember that Claude's answer ended with a question."""
+    state = load_pending(path)
+    state["asked"] = time.time() if answer.rstrip().endswith("?") else 0.0
+    save_pending(path, state)
 
 
 # --- Phone approval ---------------------------------------------------------

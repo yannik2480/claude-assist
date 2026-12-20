@@ -23,10 +23,31 @@ configuration:
   confirm_changes:
     name: Confirm changes in the chat
     description: >-
-      Configuration changes (and the tools in the list below) only run after the user agrees in the next message. Enforced in the hook.
+      Configuration changes (and the tools in the list below) only run after the user agrees in the chat. Enforced in the hook.
   confirm_tools:
     name: Tools that need confirmation
     description: Empty = default list (see docs). Tool names, * as wildcard.
+  confirm_exempt:
+    name: Calls without confirmation
+    description: >-
+      Exceptions to the list above as tool:action, * as wildcard, e.g.
+      mcp__home-assistant__ha_manage_pipeline:get. Empty = default list
+      (read-only actions such as list, get, view).
+  confirm_keep_minutes:
+    name: Confirmation waits (minutes)
+    description: >-
+      How long a blocked change waits for "yes". Questions in between don't
+      cancel it, a clear "no" does. 0 = only the very next message counts.
+  confirm_after_question:
+    name: "Yes" to Claude's question counts
+    description: >-
+      If Claude asked a question and the user says yes, changes are allowed in
+      that turn even if Claude hadn't tried them yet.
+  confirm_words:
+    name: More words for "yes"
+    description: >-
+      Words or phrases that also count as agreement at the start of a message,
+      in addition to the built-in ones (ja, ok, mach, du darfst, versuch es …).
   approval_notify:
     name: Phone approval via
     description: >-

@@ -26,13 +26,35 @@ configuration:
     name: Änderungen im Chat bestätigen
     description: >-
       Konfigurationsänderungen (und die Werkzeuge der Liste unten) werden erst
-      ausgeführt, wenn der Nutzer in seiner nächsten Nachricht
-      zustimmt. Technisch erzwungen im Hook.
+      ausgeführt, wenn der Nutzer im Chat zustimmt. Technisch erzwungen im
+      Hook.
   confirm_tools:
     name: Bestätigungspflichtige Werkzeuge
     description: >-
       Leer = Standardliste (siehe Doku). Werkzeugnamen mit * als Platzhalter,
       z. B. mcp__home-assistant__ha_config_set_*.
+  confirm_exempt:
+    name: Aufrufe ohne Bestätigung
+    description: >-
+      Ausnahmen von der Liste oben als Werkzeug:Aktion, * als Platzhalter,
+      z. B. mcp__home-assistant__ha_manage_pipeline:get. Leer = Standardliste
+      (lesende Aktionen wie list, get, view).
+  confirm_keep_minutes:
+    name: Bestätigung wartet (Minuten)
+    description: >-
+      So lange wartet eine blockierte Änderung auf ein "Ja". Rückfragen
+      dazwischen heben sie nicht auf, ein klares "Nein" schon. 0 = nur die
+      direkt folgende Nachricht zählt.
+  confirm_after_question:
+    name: "Ja" auf Claudes Rückfrage zählt
+    description: >-
+      Hat Claude eine Frage gestellt und der Nutzer sagt Ja, sind Änderungen in
+      dieser Runde erlaubt, auch wenn Claude sie vorher noch nicht versucht hat.
+  confirm_words:
+    name: Weitere Wörter für "Ja"
+    description: >-
+      Wörter oder Wendungen, die am Anfang einer Nachricht zusätzlich als
+      Zustimmung gelten (eingebaut sind u. a. ja, ok, mach, du darfst, versuch es).
   approval_notify:
     name: Freigabe per Handy an
     description: >-
