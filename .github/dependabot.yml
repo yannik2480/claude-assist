@@ -17,3 +17,7 @@ updates:
     directory: /claude_assist
     schedule:
       interval: weekly
+    # Ranges such as aiohttp>=3.11,<4 already get the newest matching version
+    # on every build, so only propose a change when a version falls outside
+    # them (or for exact pins like ha-mcp).
+    versioning-strategy: increase-if-necessary
