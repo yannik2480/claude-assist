@@ -254,7 +254,7 @@ is set in the **integration** in Home Assistant, exactly as with the add-on.
 | `Umgebungsvariable … ist nicht gesetzt` | `config.yaml` (or a `CLAUDE_ASSIST_…` value) uses `${NAME}` but `.env` has no `NAME=` |
 | MCP server tools missing or `401` from an extra server | Check the sign-in fields and the secret in `.env`; `check` shows which method is used |
 | `config.yaml ist kein gültiges YAML` | Usually indentation or tabs; indent with spaces |
-| Integration: cannot connect | Host/port from the log; with `network_mode: host` the port must be published on `127.0.0.1:8099` |
+| Integration: cannot connect | Host/port from the log; with `network_mode: host` the port must be published on `127.0.0.1:8099`. Changed host, port or key: integration menu → *Reconfigure* |
 | `docker compose pull`: unauthorized | The image package is still private on GitHub (see [The image](#the-image)): the owner makes it public once, or you `docker login ghcr.io` |
 
 ## Security

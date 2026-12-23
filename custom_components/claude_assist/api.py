@@ -58,7 +58,7 @@ class ClaudeAssistClient:
                 if resp.status == 401:
                     raise InvalidAuth(
                         "Claude Assist hat den Schlüssel abgelehnt. "
-                        "Richte die Integration neu ein."
+                        "Trage ihn in der Integration unter „Neu konfigurieren“ neu ein."
                     )
                 try:
                     data = await resp.json()
